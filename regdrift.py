@@ -1,10 +1,10 @@
-"""RegDrift: regulator circular -> affected RPA bots -> Jira tickets.
+"""RegDrift: regulator circular -> affected RPA bots -> tickets (Jira, GitHub Issues, ServiceNow or e-mail).
 
-Pipeline (LangGraph): ingest -> extract obligations -> RAG impact analysis -> gap reasoning -> Jira.
+Pipeline (LangGraph): ingest -> extract obligations -> RAG impact analysis -> gap reasoning -> tickets.
 
 Runs fully offline with rule-based fallbacks. Add free keys to upgrade (see .env.example):
   GROQ_API_KEY                                   LLM extraction + reasoning (free tier)
-  JIRA_URL, JIRA_EMAIL, JIRA_TOKEN, JIRA_PROJECT real, de-duplicated Jira tickets (free plan)
+  JIRA_* / GH_* / SN_* / SMTP_*                  real, de-duplicated tickets (see ticketing.py; TICKET_BACKEND picks one)
   LORA_ADAPTER                                   path to your LoRA-tuned clause extractor
   REGDRIFT_BOTS                                  alternative bots.json (e.g. imported from UiPath)
 Optional libs: langgraph (graph runtime), chromadb (vector DB).
@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, TypedDict
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 log = logging.getLogger("regdrift")
 
@@ -700,18 +700,50 @@ def verify_matches(obs):
     return out
 
 
+def clause_body(label, text):
+    """The whole text of one clause (from its number to the next clause's number), or None if it cannot be found."""
+    starts = [(m.start(), norm_clause(f"Clause {m.group(1) or m.group(2)}")) for m in CLAUSE_RE.finditer(text)]
+    for i, (pos, lab) in enumerate(starts):
+        if lab == label:
+            return text[pos:starts[i + 1][0] if i + 1 < len(starts) else len(text)]
+    return None
+
+
+MAX_WORDING = re.compile(r"(?i)\b(not\s+exceed(?:ing)?|exceed|not\s+more\s+than|no\s+more\s+than|at\s+most|maximum|max|"
+                         r"up\s?to|ceiling|cap(?:ped)?|threshold|limit)\b")
+MIN_WORDING = re.compile(r"(?i)\b(at\s+least|not\s+less\s+than|no\s+less\s+than|minimum|min|floor)\b")
+EXACT_WORDING = re.compile(r"(?i)\b(exactly|fixed\s+at|(?:policy\s+|reverse\s+)?repo\s+rate|bank\s+rate|policy\s+rate|"
+                           r"standing\s+deposit|marginal\s+standing|crr|slr|cash\s+reserve\s+ratio|statutory\s+liquidity)\b")
+
+
+def fix_limit_operator(ob, text=""):
+    """A limit or threshold ('positions upto USD 5 million', 'threshold ... shall be USD 5 million') sometimes comes back
+    as '== 5'. Read literally, a bot set to 3 would then be flagged as breaking a rule it obeys. When the rule is worded
+    as a maximum or a minimum, an exact-value numeric rule becomes '<=' or '>='. Policy rates and reserve ratios, which
+    really are exact values, are left alone, and nothing changes when the wording points both ways."""
+    val = ob.get("required_value")
+    if ob.get("operator") != "==" or isinstance(val, bool) or not isinstance(val, (int, float)):
+        return ob
+    summary = ob.get("summary", "")
+    words = f"{summary} {clause_body(ob.get('clause'), text) or ''}"
+    if EXACT_WORDING.search(words):
+        return ob
+    is_min, is_max = bool(MIN_WORDING.search(summary)), bool(MAX_WORDING.search(words))
+    if is_min == is_max:
+        return ob
+    op = ">=" if is_min else "<="
+    log.info("  [%s: rule is worded as a %s, so '== %s' is read as '%s %s']", ob.get("clause", "?"),
+             "minimum" if is_min else "limit", val, op, val)
+    return {**ob, "operator": op}
+
+
 def fix_changed_limit(ob, text):
     """If the clause says an old limit changes to a new one ("... henceforth USD 5 million") but the
     extractor returned the old number, switch to the new one. LLMs sometimes pick the wrong number."""
     val = ob.get("required_value")
     if isinstance(val, bool) or not isinstance(val, (int, float)):
         return ob
-    starts = [(m.start(), norm_clause(f"Clause {m.group(1) or m.group(2)}")) for m in CLAUSE_RE.finditer(text)]
-    body = None
-    for i, (pos, label) in enumerate(starts):  # whole clause = from its start to the next clause's start
-        if label == ob["clause"]:
-            body = text[pos:starts[i + 1][0] if i + 1 < len(starts) else len(text)]
-            break
+    body = clause_body(ob["clause"], text)
     if body is None:  # clause not locatable: do not guess
         return ob
     cue = CHANGE_CUE.search(body)
@@ -805,7 +837,8 @@ def extract(state: State) -> State:
         for clause, body in iter_clauses(text):
             raw += [{**o, "clause": clause, "summary": body} for o in rules_extract_clause(body)]
     obs = [v for o in raw if (v := validate_obligation(o))]
-    obs = [fix_frequency(fix_percent(fix_changed_limit(o, text))) for o in obs]
+    # operator first, on the rule's own wording (fix_changed_limit appends a "Revised limit" note of its own)
+    obs = [fix_frequency(fix_percent(fix_changed_limit(fix_limit_operator(o, text), text))) for o in obs]
     meta = sum(is_meta_rule(o) for o in obs)
     if meta:
         log.info("  [set aside %d commencement/repeal/applicability notice(s): they are about the circular, not a bot]", meta)
@@ -1124,19 +1157,29 @@ def reason(state: State) -> State:
     return {"findings": findings, "skipped": skipped, "unchecked": unchecked}
 
 
-# ====================================================================== Node 5: Jira
+# ====================================================================== Node 5: tickets (Jira, GitHub, ServiceNow, e-mail)
+sys.modules.setdefault("regdrift", sys.modules[__name__])  # one module even when run as a script
+import ticketing  # noqa: E402  (the trackers; see ticketing.py)
+
 SEVERITY = {"violating": "High", "at_risk": "Medium", "optional_gap": "Low"}
 
 
+def jira_server() -> bool:
+    """True for a bank's own Jira Server / Data Center (REST API v2, personal access token), False for Jira Cloud."""
+    return (os.getenv("JIRA_DEPLOYMENT") or "cloud").strip().lower() in ("server", "datacenter", "data-center", "dc")
+
+
 def jira_ready():
-    return all(os.getenv(k) for k in ("JIRA_URL", "JIRA_EMAIL", "JIRA_TOKEN", "JIRA_PROJECT"))
+    need = ("JIRA_URL", "JIRA_TOKEN", "JIRA_PROJECT") if jira_server() else ("JIRA_URL", "JIRA_EMAIL", "JIRA_TOKEN", "JIRA_PROJECT")
+    return all(os.getenv(k) for k in need)
 
 
 def jira_request(path, body=None):
     url, email, tok_ = (os.getenv(k) for k in ("JIRA_URL", "JIRA_EMAIL", "JIRA_TOKEN"))
+    auth = f"Bearer {tok_}" if jira_server() else "Basic " + base64.b64encode(f"{email}:{tok_}".encode()).decode()
     req = urllib.request.Request(url.rstrip("/") + path, json.dumps(body).encode() if body else None, {
         "Content-Type": "application/json", "Accept": "application/json", "User-Agent": f"regdrift/{__version__}",
-        "Authorization": "Basic " + base64.b64encode(f"{email}:{tok_}".encode()).decode()})
+        "Authorization": auth})
     return json.load(_retry(lambda: urllib.request.urlopen(req, timeout=30)))
 
 
@@ -1162,7 +1205,18 @@ def jira_existing():
     """Keys (bot, clause, circular) of RegDrift tickets already in the project, so re-runs do not duplicate."""
     from urllib.parse import quote
     jql = quote(f'project = "{os.getenv("JIRA_PROJECT")}" AND summary ~ "RegDrift"')
-    found, token = set(), ""
+    found = set()
+    if jira_server():  # API v2 pages with startAt
+        start = 0
+        for _ in range(10):
+            r = jira_request(f"/rest/api/2/search?jql={jql}&fields=summary&maxResults=100&startAt={start}")
+            issues = r.get("issues", [])
+            found |= {k for i in issues if (k := key_from_summary(i["fields"]["summary"]))}
+            start += len(issues)
+            if not issues or start >= r.get("total", 0):
+                break
+        return found
+    token = ""
     for _ in range(10):
         r = jira_request(f"/rest/api/3/search/jql?jql={jql}&fields=summary&maxResults=100"
                          + (f"&nextPageToken={token}" if token else ""))
@@ -1174,44 +1228,51 @@ def jira_existing():
 
 
 def jira_create(f):
-    text = (f"{f['clause']}: {f['rule']}\n\nStatus: {f['status']} (confidence {f['confidence']})\n"
-            f"Reason: {f['reason']}\nBot: {f['bot']} [{f['platform']}]\nCircular: {f.get('ref') or 'n/a'}")
-    if f.get("timing") == "upcoming" and f.get("effective_from"):
-        text += f"\nTiming: not in force yet; takes effect {f['effective_from']}. Update the bot before then."
-    body = {"fields": {"project": {"key": os.getenv("JIRA_PROJECT")}, "issuetype": {"name": "Task"},
-                       "summary": ticket_summary(f), "labels": ["regdrift"],
-                       "description": {"type": "doc", "version": 1, "content": [
-                           {"type": "paragraph", "content": [{"type": "text", "text": text}]}]}}}
-    return jira_request("/rest/api/3/issue", body)["key"]
+    text = ticketing.ticket_text(f)
+    fields = {"project": {"key": os.getenv("JIRA_PROJECT")}, "issuetype": {"name": os.getenv("JIRA_ISSUE_TYPE") or "Task"},
+              "summary": ticket_summary(f), "labels": ["regdrift"]}
+    if jira_server():  # API v2 takes plain text
+        return jira_request("/rest/api/2/issue", {"fields": {**fields, "description": text}})["key"]
+    fields["description"] = {"type": "doc", "version": 1, "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": text}]}]}
+    return jira_request("/rest/api/3/issue", {"fields": fields})["key"]
 
 
 def act(state: State) -> State:
-    live = jira_ready() and not state.get("dry_run")
+    tracker = ticketing.active()
+    live = tracker is not None and not state.get("dry_run")
+    where = tracker.label if tracker else "a tracker"
     tickets, existing = [], set()
     if live:
         try:
-            existing = jira_existing()
-            log.info("  [found %d existing RegDrift tickets in Jira]", len(existing))
+            existing = tracker.existing()
+            log.info("  [found %d existing RegDrift tickets in %s]", len(existing), where)
         except Exception as e:
-            log.warning("  [could not check Jira for existing tickets, duplicates possible: %s]", e)
+            log.warning("  [could not check %s for existing tickets, duplicates possible: %s]", where, e)
+    elif not tracker and ticketing.describe()["misconfigured"]:
+        log.warning("  [TICKET_BACKEND=%s is set but its settings are incomplete, so no tickets are filed]",
+                    os.getenv("TICKET_BACKEND"))
     for f in state["findings"]:
         if f["status"] == "compliant":
             continue
         t = {"severity": SEVERITY[f["status"]], **f, "decision": None}
         if f.get("timing") == "expired":
-            t["jira_key"] = "NOT FILED (temporary measure has ended)"
+            key = "NOT FILED (temporary measure has ended)"
         elif live and ticket_key(f["bot"], f["clause"], f.get("ref")) in existing:
-            t["jira_key"] = "SKIPPED (already in Jira)"
+            key = f"SKIPPED (already in {where})"
         else:
             try:
-                t["jira_key"] = jira_create(f) if live else "DRY-RUN"
+                key = tracker.create(f) if live else "DRY-RUN"
             except Exception as e:
-                t["jira_key"] = f"FAILED: {e}"
+                key = f"FAILED: {e}"
+        t["ticket_key"] = t["jira_key"] = key  # "jira_key" kept so older reports and tools still read it
+        t["ticket_backend"] = tracker.name if live else None
+        t["ticket_url"] = tracker.url(key) if live and not key.startswith(("SKIPPED", "FAILED", "NOT FILED")) else ""
         tickets.append(t)
-    new = sum(1 for t in tickets if not t["jira_key"].startswith(("DRY-RUN", "SKIPPED", "FAILED", "NOT FILED")))
-    skipped = sum(1 for t in tickets if t["jira_key"].startswith("SKIPPED"))
-    log.info("[5/5] %d findings: %d new Jira tickets, %d already existed" % (len(tickets), new, skipped) if live
-             else "[5/5] %d findings (dry-run, no Jira tickets created)" % len(tickets))
+    new = sum(1 for t in tickets if not t["ticket_key"].startswith(("DRY-RUN", "SKIPPED", "FAILED", "NOT FILED")))
+    skipped = sum(1 for t in tickets if t["ticket_key"].startswith("SKIPPED"))
+    log.info("[5/5] %d findings: %d new tickets in %s, %d already existed" % (len(tickets), new, where, skipped) if live
+             else "[5/5] %d findings (dry-run, no tickets created)" % len(tickets))
     return {"tickets": tickets}
 
 
@@ -1251,7 +1312,8 @@ def build_report(state: State, source: str) -> Dict[str, Any]:
         "coverage": state.get("coverage", {}),
         "unchecked": state.get("unchecked", 0),
         "llm_model": active_model(),
-        "jira_enabled": jira_ready() and not state.get("dry_run"),
+        "ticketing": {**ticketing.describe(), "enabled": ticketing.active() is not None and not state.get("dry_run")},
+        "jira_enabled": ticketing.describe()["backend"] == "jira" and not state.get("dry_run"),
         "counts": {"obligations": len(state.get("obligations", [])), "findings": len(state.get("findings", [])),
                    "tickets": len(state.get("tickets", [])), "skipped_not_applicable": len(state.get("skipped", []))},
         "obligations": state.get("obligations", []),
@@ -1273,9 +1335,9 @@ def _inputs(args):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="regdrift", description="Map regulator circulars to affected RPA bots and file Jira tickets.")
+    ap = argparse.ArgumentParser(prog="regdrift", description="Map regulator circulars to affected RPA bots and file tickets.")
     ap.add_argument("circular", nargs="*", help="PDF/TXT file(s), a folder, or an https URL (default: bundled sample)")
-    ap.add_argument("--dry-run", action="store_true", help="analyse only; never create Jira tickets")
+    ap.add_argument("--dry-run", action="store_true", help="analyse only; never create tickets")
     ap.add_argument("--report-dir", default=os.path.join(HERE, "reports"), help="where per-circular audit reports go")
     ap.add_argument("--tickets", default=os.path.join(HERE, "tickets.json"), help="combined ticket list for review.py")
     ap.add_argument("--fail-on-high", action="store_true", help="exit 2 if any High-severity finding (CI gate)")
@@ -1302,7 +1364,7 @@ def main(argv=None) -> int:
             json.dump(build_report(state, name), fh, indent=2, default=str)
         all_tickets += state["tickets"]
         rows += [(name, f) for f in state["findings"]]
-        if any(str(t["jira_key"]).startswith("FAILED") for t in state["tickets"]):
+        if any(str(t["ticket_key"]).startswith("FAILED") for t in state["tickets"]):
             rc = max(rc, 1)
     with open(args.tickets, "w", encoding="utf-8") as fh:
         json.dump(all_tickets, fh, indent=2, default=str)
@@ -1316,7 +1378,7 @@ def main(argv=None) -> int:
     for name, f in rows:
         t = next((t for t in all_tickets if t["bot_id"] == f["bot_id"] and t["clause"] == f["clause"]
                   and t.get("ref") == f.get("ref")), None)
-        tag = f"[{t['jira_key']}]" if t else "[no ticket needed]"
+        tag = f"[{t['ticket_key']}]" if t else "[no ticket needed]"
         log.info("%-12s %-28s %-10s %s: %s  %s", SEVERITY.get(f["status"], "OK"), f["bot"], f["clause"], f["status"], f["reason"], tag)
     if args.fail_on_high and any(f["status"] == "violating" for _, f in rows):
         log.error("FAIL: High-severity compliance finding(s) present (--fail-on-high)")

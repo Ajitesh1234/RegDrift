@@ -1,7 +1,8 @@
 import json, os, socket, sys, threading, time, unittest, urllib.error, urllib.request, uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL", "JIRA_EMAIL", "JIRA_TOKEN", "JIRA_PROJECT", "APP_ACCESS_CODE"):
+for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL", "JIRA_EMAIL", "JIRA_TOKEN", "JIRA_PROJECT", "APP_ACCESS_CODE",
+          "TICKET_BACKEND", "GH_TOKEN", "SN_INSTANCE", "SMTP_HOST"):
     os.environ.pop(k, None)
 os.environ["RATE_PER_HOUR"] = "1000"
 try:

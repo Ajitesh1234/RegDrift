@@ -5,7 +5,7 @@ RUN pip install --no-cache-dir -r requirements.txt -r requirements-web.txt
 COPY . .
 RUN useradd -m regdrift && chown -R regdrift /app
 USER regdrift
-# Secrets (GROQ_API_KEY, JIRA_*, APP_ACCESS_CODE) come from the environment, never from the image.
+# Secrets (GROQ_API_KEY, JIRA_* / GH_* / SN_* / SMTP_*, APP_ACCESS_CODE) come from the environment, never from the image.
 # Default: the web app. For the command line, override the command:
 #   docker run --rm -e GROQ_API_KEY regdrift python regdrift.py circulars --dry-run
 ENV PORT=7860

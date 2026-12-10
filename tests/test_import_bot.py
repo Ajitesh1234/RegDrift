@@ -1,7 +1,7 @@
 import csv, json, os, sys, tempfile, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL"): os.environ.pop(k, None)
+for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL", "TICKET_BACKEND", "GH_TOKEN", "SN_INSTANCE", "SMTP_HOST"): os.environ.pop(k, None)
 try:
     from openpyxl import Workbook
 except ImportError:  # optional dependency: skip these tests instead of crashing the run

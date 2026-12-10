@@ -1,7 +1,7 @@
 import json, os, sys, tempfile, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL"): os.environ.pop(k, None)
+for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL", "TICKET_BACKEND", "GH_TOKEN", "SN_INSTANCE", "SMTP_HOST"): os.environ.pop(k, None)
 import regdrift, distill, review_candidates, build_lora_data, evaluate, train_lora
 
 OB = {"parameter": "str_filing_days", "operator": "<=", "required_value": 7, "unit": "days", "modality": "mandatory"}

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="190" viewBox="0 0 1280 190" role="img" aria-labelledby="t">
-  <title id="t">Measured results: 126 tests, 42 of 42 decision cases, 11 of 11 required rules found, zero cost</title>
+  <title id="t">Measured results: 184 tests, 42 of 42 decision cases, 11 of 11 required rules found, zero cost</title>
   <defs>
     <linearGradient id="ac" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#60a5fa"/></linearGradient>
     <clipPath id="r"><rect width="1280" height="190" rx="22"/></clipPath>
@@ -8,7 +8,7 @@
     <rect width="1280" height="190" fill="#0b1224"/>
     <g>
       <rect x="22" y="22" width="292" height="146" rx="16" fill="#111c36" stroke="#22315a"/>
-      <text x="46" y="92" font-size="56" font-weight="800" fill="url(#ac)">126</text>
+      <text x="46" y="92" font-size="56" font-weight="800" fill="url(#ac)">184</text>
       <text x="46" y="123" font-size="16" font-weight="700" fill="#f1f5f9">tests pass</text>
       <text x="46" y="146" font-size="13" fill="#94a3b8">run on every push (CI)</text>
     </g>

@@ -55,7 +55,7 @@
       <rect x="1034" y="45" width="218" height="5" rx="2.5" fill="url(#ac)"/>
       <text x="1056" y="86" fill="#2dd4bf" font-size="13" font-weight="800" letter-spacing="2">05 · ACT</text>
       <text x="1056" y="118" fill="#f1f5f9" font-size="19" font-weight="700">Raise the ticket</text>
-      <text x="1056" y="146" fill="#94a3b8" font-size="14">De-duplicated in Jira</text>
+      <text x="1056" y="146" fill="#94a3b8" font-size="14">De-duplicated tickets</text>
       <text x="1056" y="167" fill="#94a3b8" font-size="14">Severity and clause</text>
       <text x="1056" y="188" fill="#94a3b8" font-size="14">Audit report saved</text>
     </g>

@@ -31,7 +31,7 @@ Banks run hundreds of RPA bots (UiPath, Blue Prism) for KYC, loan processing and
 owners when a circular changes a limit or a deadline, so the gap is found in an audit, months later.
 
 **RegDrift reads the circular, extracts the checkable rules, finds the bots they affect, compares each rule with the bot's
-real settings, and files a de-duplicated Jira ticket with the severity and the exact clause, the same day.**
+real settings, and files a de-duplicated ticket (Jira, GitHub Issues, ServiceNow or e-mail) with the severity and the exact clause, the same day.**
 
 <table>
 <tr>
@@ -56,7 +56,7 @@ real settings, and files a de-duplicated Jira ticket with the severity and the e
 
 <br>
 
-<img src="docs/scorecard.svg" alt="126 tests pass, 42 of 42 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
+<img src="docs/scorecard.svg" alt="184 tests pass, 42 of 42 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
 
 <sub>Honest reading: the 11/11 comes from five short circulars that the extraction prompt was tuned on, so it is a best case. The 42/42 is the decision layer, which is plain code and can be tested exactly. Details in [Measured results](#-measured-results).</sub>
 
@@ -100,7 +100,9 @@ The five steps are a LangGraph graph, with a plain sequential fallback.
   truncated. Boilerplate (commencement, titles, legal-powers wording) and rules that merely cite another paragraph are not reported as rules.
 - **One time limit for the whole check.** Free-tier rate limits can make every request wait a minute, so the check stops at
   its budget and lists what was not reached instead of running for hours or guessing.
-- **Safe to re-run.** Tickets are matched on (bot, clause, circular) against Jira, so repeat runs create nothing new.
+- **Safe to re-run.** Tickets are matched on (bot, clause, circular) against the tracker, so repeat runs create nothing new.
+- **Limits read as limits.** A rule worded as a threshold or cap that the model returns as an exact value (`== 5`) is
+  read as `<= 5`, so a bot set below the limit is not flagged. Policy rates and reserve ratios stay exact.
 - **Auditable.** Each run writes `reports/<circular>.report.json`: input SHA-256, model used, every obligation, every
   finding (including compliant ones) and ticket keys.
 - **Resilient.** Rate limits and server errors are retried with backoff; unavailable models are skipped; the pipeline
@@ -117,7 +119,7 @@ flowchart LR
     B --> C[2 Extract obligations<br/>LoRA model -> Groq LLM -> keyword rules]
     C --> D[3 Impact analysis<br/>exact setting match + ChromaDB RAG]
     D --> E[4 Gap reasoning<br/>deterministic check, LLM for the rest]
-    E --> F[5 Action<br/>de-duplicated Jira tickets]
+    E --> F[5 Action<br/>de-duplicated tickets]
     E --> G[(reports/*.json<br/>audit trail)]
     F --> H[Human review<br/>review.py]
     H --> I[labels -> LoRA training data]
@@ -257,7 +259,20 @@ python regdrift.py circulars/rbi_fx_derivatives_2026-10-10.pdf --dry-run
 python -m unittest discover -s tests
 ```
 
-Add free keys to switch on the LLM and Jira (see `.env.example`). With no keys everything still runs offline.
+Add free keys to switch on the LLM and ticketing (see `.env.example`). With no keys everything still runs offline.
+
+### 🎫 Where tickets go
+
+Fill in one tracker; `TICKET_BACKEND` picks one by name, and when it is unset the first complete one is used (so an
+existing Jira setup keeps working unchanged). All of them de-duplicate on the ticket title.
+
+| Tracker | Settings | Notes |
+|---|---|---|
+| Jira Cloud | `JIRA_URL`, `JIRA_EMAIL`, `JIRA_TOKEN`, `JIRA_PROJECT` | free plan works; API tokens expire, renew them |
+| Jira Server / Data Center | the same plus `JIRA_DEPLOYMENT=server`, no `JIRA_EMAIL` | `JIRA_TOKEN` is a personal access token; uses REST API v2 |
+| GitHub Issues | `GH_TOKEN`, `GH_REPO` (`GH_API_URL` for GitHub Enterprise) | in Actions set the repository variable `TICKET_BACKEND=github`; the built-in token is used |
+| ServiceNow | `SN_INSTANCE`, `SN_USER`, `SN_PASSWORD` (`SN_TABLE`, default `incident`) | High findings get urgency 1 |
+| E-mail | `SMTP_HOST`, `TICKET_EMAIL_TO` (+ port, user, password) | sent mail is remembered in `reports/sent_tickets.json`; keep that file between runs |
 
 | Command | Purpose |
 |---|---|
@@ -270,7 +285,7 @@ Add free keys to switch on the LLM and Jira (see `.env.example`). With no keys e
 ### 🌐 Web app
 
 Add a circular (PDF, text, or one of the bundled samples), see which bots are out of line, approve or dismiss each
-finding, then download a CSV or create the Jira tickets. Each finding shows a *drift line*: where the rule's limit is and
+finding, then download a CSV or create the tickets. Each finding shows a *drift line*: where the rule's limit is and
 where the bot's setting actually sits. Long circulars show live progress ("section 4 of 9").
 
 ```bash
@@ -284,14 +299,14 @@ uvicorn webapp.app:app --port 8000
 
 <br>
 
-- Checks never write to Jira. Creating tickets is off unless the host sets `APP_ACCESS_CODE` **and** the `JIRA_*` variables,
+- Checks never write to a tracker. Creating tickets is off unless the host sets `APP_ACCESS_CODE` **and** one tracker's variables,
   and the person must enter the code first.
 - Only an uploaded file, pasted text, or a listed sample is read. The app never fetches URLs.
 - Limits protect the free Groq quota: 10 checks per hour per visitor (`RATE_PER_HOUR`), 200 a day (`MAX_PER_DAY`),
   2 at once, 6 MB per file, and one time budget per check (`REGDRIFT_JOB_BUDGET`, 360 seconds by default).
 
 On render.com choose **New → Web Service**, connect this repo, runtime **Docker**, free instance, and add `GROQ_API_KEY`
-(plus, only if you want ticketing, `JIRA_URL`, `JIRA_EMAIL`, `JIRA_TOKEN`, `JIRA_PROJECT`, `APP_ACCESS_CODE`). Free instances
+(plus, only if you want ticketing, one tracker's variables from the table above and `APP_ACCESS_CODE`). Free instances
 sleep when idle, so the first visit can take about a minute. The samples the page offers are listed in `circulars/samples.json`.
 
 </details>
@@ -302,7 +317,7 @@ sleep when idle, so the first visit can take about a minute. The samples the pag
 <br>
 
 Every command-line run also writes `reports/dashboard.html`, a self-contained page with severity counts and every finding
-with its Jira key. Rebuild it from existing reports with `python dashboard.py`.
+with its ticket key. Rebuild it from existing reports with `python dashboard.py`.
 
 ```bash
 docker build -t regdrift .
@@ -317,7 +332,8 @@ docker run --rm -e GROQ_API_KEY regdrift python regdrift.py circulars --dry-run 
 ## 🗂️ Project layout
 
 ```
-regdrift.py            pipeline + CLI (LangGraph graph, validation, retries, time limit, Jira, reports)
+regdrift.py            pipeline + CLI (LangGraph graph, validation, retries, time limit, reports)
+ticketing.py           where tickets go: Jira Cloud/Server, GitHub Issues, ServiceNow, e-mail
 webapp/                web app: app.py (Starlette API) + static/ (hand-written HTML, CSS, JS)
 eval_judge.py          scores the decision layer against eval/judge_gold.json
 eval_extract.py        scores the extraction step against eval/extract_gold.json
@@ -363,5 +379,5 @@ git-ignored). The workflows pass inputs through environment variables, not shell
 MIT. See [`LICENSE`](LICENSE).
 
 <div align="center">
-<sub>Built with LangGraph · ChromaDB · Groq · Starlette · Jira, on free tiers only.</sub>
+<sub>Built with LangGraph · ChromaDB · Groq · Starlette · Jira / GitHub / ServiceNow, on free tiers only.</sub>
 </div>

@@ -470,6 +470,7 @@ def main(argv=None) -> int:
     os.environ["REGDRIFT_RETRIEVER"] = os.environ.get("REGDRIFT_RETRIEVER", "bow")
     for k in ("JIRA_URL", "JIRA_TOKEN", "LORA_ADAPTER"):
         os.environ.pop(k, None)
+    os.environ["TICKET_BACKEND"] = "none"  # a benchmark never files tickets, whichever tracker is configured
     cases, pool = load_cases(), load_pool()
     llm = CachedLLM(args.cache, args.live and bool(os.getenv("GROQ_API_KEY")), args.pause)
     if args.live and not os.getenv("GROQ_API_KEY"):

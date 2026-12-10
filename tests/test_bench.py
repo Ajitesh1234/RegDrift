@@ -1,7 +1,7 @@
 import os, sys, tempfile, unittest
 import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL"):
+for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL", "TICKET_BACKEND", "GH_TOKEN", "SN_INSTANCE", "SMTP_HOST"):
     os.environ.pop(k, None)
 import bench
 import regdrift

@@ -87,11 +87,12 @@
   function ticketNote(f) {
     const t = S.tickets[f.id];
     if (!t) return null;
+    const where = (S.status && S.status.tracker) || "the tracker";
     if (t.state === "created") {
-      const base = (S.status && S.status.jira_base) || "";
-      return h("span", { class: "ticket" }, "Jira ", base ? h("a", { href: `${base}/browse/${encodeURIComponent(t.key)}`, target: "_blank", rel: "noopener", text: t.key }) : t.key);
+      const safe = typeof t.url === "string" && /^https:\/\//.test(t.url);
+      return h("span", { class: "ticket" }, "Ticket ", safe ? h("a", { href: t.url, target: "_blank", rel: "noopener", text: t.key }) : t.key);
     }
-    if (t.state === "duplicate") return h("span", { class: "ticket", text: "Already in Jira" });
+    if (t.state === "duplicate") return h("span", { class: "ticket", text: "Already in " + where });
     return h("span", { class: "ticket bad", text: "Could not create: " + (t.error || "try again") });
   }
 

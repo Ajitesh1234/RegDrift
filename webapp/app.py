@@ -3,7 +3,7 @@
     uvicorn webapp.app:app --port 8000
 
 Safe to host publicly by design:
-  * analysis never writes to Jira; ticket creation needs APP_ACCESS_CODE and a configured Jira
+  * analysis never writes to a tracker; ticket creation needs APP_ACCESS_CODE and a configured tracker (ticketing.py)
   * only an uploaded PDF/TXT, pasted text, or a file from the curated samples list is read (no URL fetching)
   * per-IP and daily limits protect the free Groq quota
 """
@@ -216,7 +216,7 @@ def _code_ok(request):
 
 
 def ticketing_enabled():
-    return bool(os.getenv("APP_ACCESS_CODE")) and regdrift.jira_ready()
+    return bool(os.getenv("APP_ACCESS_CODE")) and regdrift.ticketing.active() is not None
 
 
 async def unlock(request):
@@ -226,7 +226,8 @@ async def unlock(request):
 
 
 def _create_tickets(job, ids):
-    existing = regdrift.jira_existing()
+    tracker = regdrift.ticketing.active()
+    existing = tracker.existing()
     out = {}
     by_id = {str(i): f for i, f in enumerate(job["findings"])}
     for fid in ids:
@@ -240,7 +241,8 @@ def _create_tickets(job, ids):
             out[fid] = {"state": "duplicate"}
         else:
             try:
-                out[fid] = {"state": "created", "key": regdrift.jira_create(f)}
+                key = tracker.create(f)
+                out[fid] = {"state": "created", "key": key, "url": tracker.url(key)}
             except Exception as e:
                 out[fid] = {"state": "failed", "error": str(e)[:160]}
         job["tickets"][fid] = out[fid]
@@ -273,7 +275,7 @@ def _reader_versions():
 async def status(request):
     return JSONResponse({"version": regdrift.__version__, "model": regdrift.active_model(),
                          "llm": bool(os.getenv("GROQ_API_KEY")), "ticketing": ticketing_enabled(),
-                         "jira_base": (os.getenv("JIRA_URL") or "").rstrip("/") if ticketing_enabled() else "",
+                         "tracker": regdrift.ticketing.describe()["label"] if ticketing_enabled() else "",
                          "rate_per_hour": RATE_PER_HOUR, "pdf_readers": _reader_versions()})
 
 

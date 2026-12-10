@@ -1,6 +1,6 @@
 import json, os, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL"): os.environ.pop(k, None)
+for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL", "TICKET_BACKEND", "GH_TOKEN", "SN_INSTANCE", "SMTP_HOST"): os.environ.pop(k, None)
 import regdrift
 
 def flagged(text):
@@ -276,7 +276,7 @@ class Retry(unittest.TestCase):
 class CLI(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL"): os.environ.pop(k, None)
+        for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL", "TICKET_BACKEND", "GH_TOKEN", "SN_INSTANCE", "SMTP_HOST"): os.environ.pop(k, None)
 
     def go(self, *extra):
         return regdrift.main([os.path.join(regdrift.HERE, "circular_sample.txt"), "--report-dir", os.path.join(self.tmp, "r"),

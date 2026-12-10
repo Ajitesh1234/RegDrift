@@ -21,7 +21,7 @@ def render(reports) -> str:
     tickets = {}
     for r in reports:
         for t in r.get("tickets", []):
-            tickets[(t.get("bot_id"), t.get("clause"), t.get("ref"))] = t.get("jira_key", "")
+            tickets[(t.get("bot_id"), t.get("clause"), t.get("ref"))] = t.get("ticket_key") or t.get("jira_key", "")
     for r in reports:
         for f in r.get("findings", []):
             label, colour = SEV.get(f["status"], (f["status"], "#475467"))
@@ -46,7 +46,7 @@ th,td{{text-align:left;padding:8px 10px;border-bottom:1px solid #eaecf0;vertical
 </style></head><body><h1>RegDrift compliance dashboard</h1>
 <div class="sub">{len(reports)} circular(s) analysed &middot; last run {e(generated)}</div>
 <div class="cards">{cards}</div>
-<table><tr><th>Severity</th><th>Bot</th><th>Clause</th><th>Circular</th><th>Finding</th><th>Jira</th></tr>{body}</table>
+<table><tr><th>Severity</th><th>Bot</th><th>Clause</th><th>Circular</th><th>Finding</th><th>Ticket</th></tr>{body}</table>
 </body></html>"""
 
 
