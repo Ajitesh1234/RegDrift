@@ -100,6 +100,7 @@ def summarise(runs: list) -> dict:
 
 
 def main(argv=None) -> int:
+    import regdrift
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--gold", default=GOLD)
     ap.add_argument("--repeat", type=int, default=1)
@@ -123,7 +124,7 @@ def main(argv=None) -> int:
             out = {}
             for c in cases:
                 out[c["id"]] = run_extractor(c, base)
-                if os.getenv("GROQ_API_KEY") and args.pause > 0:
+                if regdrift.llm_enabled() and args.pause > 0:
                     time.sleep(args.pause)
             saved.append(out)
             runs.append({c["id"]: score_circular(c, out[c["id"]]) for c in cases})
@@ -134,7 +135,7 @@ def main(argv=None) -> int:
     if args.json:
         print(json.dumps({"summary": summ, "runs": runs}, indent=1, default=str))
     else:
-        mode = "LLM" if os.getenv("GROQ_API_KEY") and not args.predictions else ("saved output" if args.predictions else "keyword rules only")
+        mode = "LLM" if regdrift.llm_enabled() and not args.predictions else ("saved output" if args.predictions else "keyword rules only")
         print(f"Extraction vs hand labels ({mode}), {summ['runs']} run(s)")
         print(f"Required-rule recall: {summ['recall']:.0%}   Must-not violations: {summ['violations']}\n")
         for cid, s in runs[0].items():

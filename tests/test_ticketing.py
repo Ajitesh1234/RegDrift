@@ -121,6 +121,39 @@ class EmailTickets(Env):
             self.assertEqual(len(json.load(fh)), 2)
 
 
+class EmailSafety(Env):
+    def test_damaged_ledger_sends_nothing(self):
+        ledger = os.path.join(tempfile.mkdtemp(), "sent.json")
+        with open(ledger, "w") as fh:
+            fh.write("{ half a file")
+        self.env(SMTP_HOST="smtp.bank", TICKET_EMAIL_TO="c@bank.in", TICKET_LEDGER=ledger)
+        mail, sent = ticketing.BACKENDS["email"], []
+        orig, mail.send = mail.send, lambda msg: sent.append(msg)
+        try:
+            tickets = self.run_sample()
+        finally:
+            mail.send = orig
+        self.assertEqual(sent, [])
+        self.assertTrue(all(t["ticket_key"].startswith("FAILED: ticket ledger") for t in tickets))
+
+    def test_password_never_sent_without_tls(self):
+        class FakeSMTP:
+            def __init__(self, *a, **k): self.logged_in = False
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def login(self, *a): raise AssertionError("logged in without TLS")
+            def send_message(self, m): pass
+        orig = ticketing.smtplib.SMTP
+        ticketing.smtplib.SMTP = FakeSMTP
+        self.env(SMTP_HOST="smtp.bank", SMTP_STARTTLS="0", SMTP_USER="u", SMTP_PASSWORD="p")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "without TLS"):
+                ticketing.BACKENDS["email"].send(None)
+        finally:
+            ticketing.smtplib.SMTP = orig
+            for k in ("SMTP_STARTTLS", "SMTP_USER", "SMTP_PASSWORD"): os.environ.pop(k, None)
+
+
 class JiraServer(Env):
     def test_uses_api_v2_and_bearer_token(self):
         paths, made = [], []

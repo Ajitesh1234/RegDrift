@@ -174,9 +174,12 @@ class ClauseLabels(unittest.TestCase):
             regdrift.llm_json, regdrift.jira_request = orig_llm, orig_req
             for k in env: os.environ.pop(k)
         self.assertEqual((first, second), (1, 0))
-        # tickets created by an older version of the code (no 'Clause' prefix) are still recognised
-        self.assertEqual(regdrift.key_from_summary("[RegDrift] FX-Bot violating - (a) (RBI/2026-27/291)"),
-                         regdrift.key_from_summary("[RegDrift] FX-Bot at_risk - Clause (a) (RBI/2026-27/291)"))
+        # tickets created by an older version of the code (no 'Clause' prefix) are still recognised; the status is kept
+        # so an old ticket is only matched to a finding with the same status (v1.4.0: a different breach is never hidden)
+        old, new = (regdrift.key_from_summary(t) for t in ("[RegDrift] FX-Bot violating - (a) (RBI/2026-27/291)",
+                                                           "[RegDrift] FX-Bot at_risk - Clause (a) (RBI/2026-27/291)"))
+        self.assertEqual(old[:3], new[:3])
+        self.assertEqual((old[4], new[4]), ("violating", "at_risk"))
 
 class PermissiveListRule(unittest.TestCase):
     """RBI/2026-27/257: certified-copy facility extended to FPIs ('may'). LLM stubbed; checks the logic."""
@@ -205,7 +208,7 @@ class PermissiveListRule(unittest.TestCase):
         regdrift_bots = os.path.join(regdrift.HERE, "bots.json")
         with open(regdrift_bots) as fh: self.assertIn("NRI", json.load(fh)[-1]["parameters"]["certified_copy_accepted_customer_types"])
         self.assertEqual(regdrift.key_from_summary("[RegDrift] KYC-Document-Verification-Bot optional_gap - Clause 4 (RBI/2026-27/257)"),
-                         ("kyc-document-verification-bot", "Clause 4", "RBI/2026-27/257"))
+                         ("kyc-document-verification-bot", "Clause 4", "RBI/2026-27/257", None, "optional_gap"))
 
 class Validation(unittest.TestCase):
     V = staticmethod(regdrift.validate_obligation)

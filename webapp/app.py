@@ -227,21 +227,30 @@ async def unlock(request):
 
 def _create_tickets(job, ids):
     tracker = regdrift.ticketing.active()
-    existing = tracker.existing()
+    filed = regdrift.FiledTickets(tracker.existing())
     out = {}
     by_id = {str(i): f for i, f in enumerate(job["findings"])}
-    for fid in ids:
-        f = by_id.get(str(fid))
+    # findings matched to an older ticket in an earlier request keep that ticket, so it is not handed out twice
+    for fid in job.setdefault("loose_claims", []):
+        if fid in by_id:
+            filed.claim(by_id[fid])
+    # most severe first, so an old ticket without a setting in its title is matched to the most severe finding
+    for fid in sorted({str(i) for i in ids}, key=lambda i: int(i) if i.isdigit() else 10 ** 9):
+        f = by_id.get(fid)
         if not f or f["status"] not in regdrift.SEVERITY:
             continue
         if fid in job["tickets"]:
             out[fid] = job["tickets"][fid]
             continue
-        if regdrift.ticket_key(f["bot"], f["clause"], f.get("ref")) in existing:
+        how = filed.claim(f)
+        if how:
+            if how == "loose":
+                job["loose_claims"].append(fid)
             out[fid] = {"state": "duplicate"}
         else:
             try:
                 key = tracker.create(f)
+                filed.add(f)
                 out[fid] = {"state": "created", "key": key, "url": tracker.url(key)}
             except Exception as e:
                 out[fid] = {"state": "failed", "error": str(e)[:160]}
@@ -274,7 +283,8 @@ def _reader_versions():
 
 async def status(request):
     return JSONResponse({"version": regdrift.__version__, "model": regdrift.active_model(),
-                         "llm": bool(os.getenv("GROQ_API_KEY")), "ticketing": ticketing_enabled(),
+                         "llm": regdrift.llm_enabled(), "ai": {k: v for k, v in regdrift.llm_audit().items() if k != "host"},  # no internal hostnames on a public page
+                          "ticketing": ticketing_enabled(),
                          "tracker": regdrift.ticketing.describe()["label"] if ticketing_enabled() else "",
                          "rate_per_hour": RATE_PER_HOUR, "pdf_readers": _reader_versions()})
 

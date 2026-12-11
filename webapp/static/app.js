@@ -365,7 +365,11 @@
     try {
       const [st, sm, bt] = await Promise.all([api("/api/status"), api("/api/samples"), api("/api/bots")]);
       S.status = st; S.samples = sm; S.bots = bt;
-      $("mode").textContent = `${st.llm ? "LLM on" : "Keyword rules only"}. ${st.ticketing ? "Ticketing on" : "Tickets off"}`;
+      const ai = st.ai || {};
+      const where = !st.llm ? "Keyword rules only" : ai.on_bank_network ? "AI on your network" : "AI: outside service";
+      const data = st.llm && !ai.bot_data_sent_to_model ? " (bot data kept inside)" : "";
+      $("mode").textContent = `${where}${data}. ${st.ticketing ? "Ticketing on" : "Tickets off"}`;
+      $("mode").title = st.llm ? `Model: ${ai.model || "first available"}` : "";
       $("mode").classList.toggle("live", st.llm);
       $("unlock-btn").hidden = !st.ticketing;
     } catch (e) { $("input-note").textContent = "Could not reach the server. Reload the page."; }

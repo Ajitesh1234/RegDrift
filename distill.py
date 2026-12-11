@@ -75,6 +75,6 @@ if __name__ == "__main__":
     ap.add_argument("--out", default=CANDIDATES)
     ap.add_argument("--delay", type=float, default=2.5, help="seconds between Groq calls (free-tier rate limits)")
     a = ap.parse_args()
-    if not os.getenv("GROQ_API_KEY"):
-        sys.exit("Set GROQ_API_KEY first (see .env.example).")
+    if not regdrift.llm_enabled():
+        sys.exit("Set GROQ_API_KEY, or LLM_BASE_URL and LLM_MODEL for a local model, first (see .env.example).")
     sys.exit(propose(a.dir, a.out, a.delay))

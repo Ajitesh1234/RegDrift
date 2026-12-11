@@ -13,10 +13,11 @@ Every tracker does the same two things: list the RegDrift tickets it already hol
 create one. Duplicates are recognised from the ticket title, "[RegDrift] <bot> <status> - <clause> (<circular>)",
 which is why every tracker uses that exact title.
 """
-import base64, hashlib, json, os, smtplib, ssl, urllib.parse, urllib.request
+import base64, hashlib, json, logging, os, smtplib, ssl, tempfile, threading, urllib.parse, urllib.request
 from email.message import EmailMessage
 
 ORDER = ("jira", "github", "servicenow", "email")
+log = logging.getLogger("regdrift")
 
 
 def _rd():
@@ -87,13 +88,15 @@ class GitHub:
 
     def existing(self):
         # all issues, open and closed, filtered by title: labels can be dropped when the token may not set them
-        titles = []
-        for page in range(1, 31):
+        titles, page = [], 0
+        while True:  # to the last page: stopping early would file old issues again
+            page += 1
             r = self._call(f"/repos/{self._repo()}/issues?state=all&per_page=100&page={page}")
             titles += [i.get("title", "") for i in r if "pull_request" not in i]
             if len(r) < 100:
-                break
-        return _keys(titles)
+                return _keys(titles)
+            if page >= 2000:
+                raise RuntimeError("more than 200,000 issues; use a dedicated repository for RegDrift tickets")
 
     def create(self, f):
         rd = _rd()
@@ -133,14 +136,13 @@ class ServiceNow:
     def existing(self):
         titles, offset = [], 0
         q = urllib.parse.quote("short_descriptionSTARTSWITH[RegDrift]")
-        for _ in range(30):
+        while True:  # to the last page: stopping early would file old tickets again
             r = self._call(f"/api/now/table/{self._table()}?sysparm_query={q}&sysparm_fields=short_description"
                            f"&sysparm_limit=100&sysparm_offset={offset}").get("result", [])
             titles += [i.get("short_description", "") for i in r]
             if len(r) < 100:
-                break
+                return _keys(titles)
             offset += 100
-        return _keys(titles)
 
     def create(self, f):
         u = self.URGENCY.get(f["status"], "3")
@@ -156,8 +158,10 @@ class ServiceNow:
 
 # ---------------------------------------------------------------------------------------------------- e-mail
 class Email:
-    """E-mail has no inbox we can search, so what was sent is remembered in a small ledger file (TICKET_LEDGER)."""
+    """E-mail has no inbox we can search, so what was sent is remembered in a small ledger file (TICKET_LEDGER). The
+    ledger must survive between runs (a mounted volume, or a cache in CI), or every finding is mailed again."""
     name, label = "email", "e-mail"
+    _lock = threading.Lock()
 
     @staticmethod
     def _ledger():
@@ -166,9 +170,27 @@ class Email:
     def _read(self):
         try:
             with open(self._ledger(), encoding="utf-8") as fh:
-                return json.load(fh)
-        except (OSError, ValueError):
+                data = json.load(fh)
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError) as e:  # never treat a damaged ledger as empty: that would mail everything again
+            raise RuntimeError(f"ticket ledger {self._ledger()} cannot be read ({e}); repair or move it") from e
+        if not isinstance(data, dict):
+            raise RuntimeError(f"ticket ledger {self._ledger()} is not a JSON object; repair or move it")
+        return data
+
+    def _write(self, data):
+        path = self._ledger()
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".ledger-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=1)
+            os.replace(tmp, path)  # all or nothing: a crash never leaves half a ledger
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
 
     def ready(self):
         return bool(os.getenv("SMTP_HOST") and os.getenv("TICKET_EMAIL_TO"))
@@ -182,26 +204,33 @@ class Email:
         server = (smtplib.SMTP_SSL(os.getenv("SMTP_HOST"), port, timeout=30, context=ctx) if port == 465
                   else smtplib.SMTP(os.getenv("SMTP_HOST"), port, timeout=30))
         with server as s:
+            tls = port == 465
             if port != 465 and os.getenv("SMTP_STARTTLS", "1") != "0":
                 s.starttls(context=ctx)
+                tls = True
             if os.getenv("SMTP_USER"):
+                if not tls and os.getenv("SMTP_ALLOW_PLAINTEXT") != "1":
+                    raise RuntimeError("refusing to send the SMTP password without TLS (set SMTP_ALLOW_PLAINTEXT=1 to allow)")
                 s.login(os.getenv("SMTP_USER"), os.getenv("SMTP_PASSWORD") or "")
             s.send_message(msg)
 
     def create(self, f):
         title = _rd().ticket_summary(f)
-        key = "MAIL-" + hashlib.sha256(title.encode()).hexdigest()[:8].upper()
-        msg = EmailMessage()
-        msg["Subject"] = title
-        msg["From"] = os.getenv("TICKET_EMAIL_FROM") or os.getenv("SMTP_USER") or "regdrift@localhost"
-        msg["To"] = os.getenv("TICKET_EMAIL_TO")
-        msg.set_content(ticket_text(f) + f"\n\nReference: {key}")
-        self.send(msg)
-        sent = self._read()
-        sent[key] = title
-        os.makedirs(os.path.dirname(self._ledger()) or ".", exist_ok=True)
-        with open(self._ledger(), "w", encoding="utf-8") as fh:
-            json.dump(sent, fh, indent=1)
+        with self._lock:  # the web app can file from two requests at once
+            sent = self._read()
+            base = "MAIL-" + hashlib.sha256(title.encode()).hexdigest()[:8].upper()
+            key, n = base, 1
+            while key in sent:  # two rules with the same title (no setting to tell them apart) get two entries
+                n += 1
+                key = f"{base}-{n}"
+            msg = EmailMessage()
+            msg["Subject"] = title
+            msg["From"] = os.getenv("TICKET_EMAIL_FROM") or os.getenv("SMTP_USER") or "regdrift@localhost"
+            msg["To"] = os.getenv("TICKET_EMAIL_TO")
+            msg.set_content(ticket_text(f) + f"\n\nReference: {key}")
+            self.send(msg)
+            sent[key] = title
+            self._write(sent)
         return key
 
     def url(self, key):

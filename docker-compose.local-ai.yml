@@ -1,0 +1,40 @@
+# RegDrift with its AI running inside your own network: nothing is sent to an outside AI service.
+#   docker compose -f docker-compose.local-ai.yml up -d
+#   docker compose -f docker-compose.local-ai.yml exec ollama ollama pull qwen2.5:7b-instruct   (once, ~4.7 GB)
+#   open http://localhost:7860
+# The ollama service has no published port, so only the app can reach it. Tickets: add one tracker's variables
+# (see .env.example) and APP_ACCESS_CODE under the app's environment, or put them in a .env file next to this one.
+services:
+  ollama:
+    image: ollama/ollama:0.5.7
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+    # For an NVIDIA GPU, uncomment:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+
+  regdrift:
+    build: .
+    depends_on: [ollama]
+    ports:
+      - "127.0.0.1:7860:7860"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LLM_BASE_URL: http://ollama:11434/v1
+      LLM_MODEL: qwen2.5:7b-instruct
+      REGDRIFT_BOT_DATA: local-only
+      LLM_TIMEOUT: "300"
+      REGDRIFT_JOB_BUDGET: "1800"
+      TICKET_LEDGER: /app/data/sent_tickets.json   # e-mail tickets: kept on the volume below
+    volumes:
+      - regdrift-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  ollama-models:
+  regdrift-data:

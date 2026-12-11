@@ -67,3 +67,20 @@ class LimitOperator(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewCases(unittest.TestCase):
+    """Cases from the independent review of v1.4.0."""
+    LCR = "4. Banks shall maintain LCR of 100 per cent. Single-counterparty exposure shall not exceed 25 per cent.\n"
+
+    def test_a_maximum_elsewhere_in_the_clause_does_not_turn_a_minimum_into_a_maximum(self):
+        o = ob("Maintain LCR of 100 per cent.", 100, clause="Clause 4", unit="percent")
+        self.assertEqual(regdrift.fix_limit_operator(o, self.LCR)["operator"], "==")
+
+    def test_the_sentence_with_the_number_decides(self):
+        o = ob("Single-counterparty exposure: 25 per cent.", 25, clause="Clause 4", unit="percent")
+        self.assertEqual(regdrift.fix_limit_operator(o, self.LCR)["operator"], "<=")
+
+    def test_minutes_are_not_a_minimum(self):
+        o = ob("Respond to fraud alerts within 30 min.", 30, clause="Clause 9", unit="minutes")
+        self.assertEqual(regdrift.fix_limit_operator(o, "")["operator"], "==")

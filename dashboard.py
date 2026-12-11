@@ -21,12 +21,14 @@ def render(reports) -> str:
     tickets = {}
     for r in reports:
         for t in r.get("tickets", []):
-            tickets[(t.get("bot_id"), t.get("clause"), t.get("ref"))] = t.get("ticket_key") or t.get("jira_key", "")
+            setting = (t.get("obligation") or {}).get("parameter")
+            tickets[(t.get("bot_id"), t.get("clause"), t.get("ref"), setting)] = t.get("ticket_key") or t.get("jira_key", "")
     for r in reports:
         for f in r.get("findings", []):
             label, colour = SEV.get(f["status"], (f["status"], "#475467"))
             totals[f["status"]] = totals.get(f["status"], 0) + 1
-            key = tickets.get((f["bot_id"], f["clause"], f.get("ref")), "")
+            key = "" if f["status"] == "compliant" else tickets.get(
+                (f["bot_id"], f["clause"], f.get("ref"), (f.get("obligation") or {}).get("parameter")), "")
             rows.append(f"<tr><td><b style='color:{colour}'>{e(label)}</b></td><td>{e(f['bot'])}</td>"
                         f"<td>{e(str(f['clause']))}</td><td>{e(r.get('circular_ref') or r.get('source', ''))}</td>"
                         f"<td>{e(f['reason'])}</td><td>{e(str(key)) or '&ndash;'}</td></tr>")

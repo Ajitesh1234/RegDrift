@@ -4,6 +4,8 @@ Pipeline (LangGraph): ingest -> extract obligations -> RAG impact analysis -> ga
 
 Runs fully offline with rule-based fallbacks. Add free keys to upgrade (see .env.example):
   GROQ_API_KEY                                   LLM extraction + reasoning (free tier)
+  LLM_BASE_URL, LLM_MODEL                        or a model the bank runs itself (Ollama, vLLM...): nothing leaves
+  REGDRIFT_BOT_DATA=local-only                   never send bot details to a model outside the bank's network
   JIRA_* / GH_* / SN_* / SMTP_*                  real, de-duplicated tickets (see ticketing.py; TICKET_BACKEND picks one)
   LORA_ADAPTER                                   path to your LoRA-tuned clause extractor
   REGDRIFT_BOTS                                  alternative bots.json (e.g. imported from UiPath)
@@ -17,7 +19,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, TypedDict
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 log = logging.getLogger("regdrift")
 
@@ -99,39 +101,135 @@ def _retry(fn, tries: int = 4, base: float = 2.0, deadline=None):
         _sleep(min(wait, 60))
 
 
-# ====================================================================== LLM (Groq free tier)
+# ====================================================================== LLM: Groq (free tier) or a model the bank runs itself
+# Two ways to reach a model, chosen by the settings present:
+#   LLM_BASE_URL (+ LLM_MODEL, optional LLM_API_KEY)  any OpenAI-compatible server: Ollama, vLLM, LM Studio, a bank's
+#                                                     internal gateway. Takes precedence when set.
+#   GROQ_API_KEY                                      Groq's hosted API (free tier), for demos.
+# REGDRIFT_BOT_DATA=local-only keeps bot details (names, descriptions, settings) away from any model that is not on
+# the bank's own network: only the public circular text is sent to it, and the steps that need bot details run
+# without the model, exactly as they do offline. With a local model nothing changes, since nothing leaves.
 GROQ_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile",
                "llama-3.1-8b-instant", "qwen/qwen3.8-27b"]
+GROQ_URL = "https://api.groq.com/openai/v1"
 _groq: Dict[str, str] = {}
+_said: set = set()
 
 
-def _groq_chat(key, model, prompt):
-    body = json.dumps({"model": model, "temperature": 0,
-                       "messages": [{"role": "user", "content": prompt}]}).encode()
-    req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/chat/completions", body,
-        {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-         "User-Agent": f"regdrift/{__version__} (+https://github.com/Ajitesh1234/RegDrift)",
-         "Accept": "application/json"})
+def _say_once(msg, *args):
+    if msg not in _said:
+        _said.add(msg)
+        log.warning(msg, *args)
+
+
+def llm_provider() -> str:
+    """'local-api' for an OpenAI-compatible server named in LLM_BASE_URL, 'groq' for Groq, '' when no model is set."""
+    if os.getenv("LLM_BASE_URL"):
+        return "local-api"
+    return "groq" if os.getenv("GROQ_API_KEY") else ""
+
+
+def llm_enabled() -> bool:
+    return bool(llm_provider())
+
+
+def _host_is_internal(host: str) -> bool:
+    """Only clear cases count: a private or loopback IP address, localhost, a plain container name ('ollama'), or a name
+    under a suffix that is never public. Anything that could be a public address (IPv6, numeric hosts such as
+    '134744072' that resolve to 8.8.8.8) is outside unless LLM_IS_LOCAL vouches for it."""
+    import ipaddress
+    host = (host or "").strip("[]").lower().rstrip(".")
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return (ip.is_private or ip.is_loopback or ip.is_link_local) and not ip.is_global
+    except ValueError:
+        pass
+    if host in ("localhost", "host.docker.internal"):
+        return True
+    if re.fullmatch(r"[a-z][a-z0-9_-]*", host) and not re.fullmatch(r"0x[0-9a-f]+", host):  # a container name
+        return True
+    return bool(re.fullmatch(r"(?:[a-z0-9-]+\.)+(?:internal|local|lan|intranet|home\.arpa)", host))
+
+
+def llm_is_local() -> bool:
+    """Is the model on the bank's own network? LLM_IS_LOCAL=1 vouches for an internal name such as llm.bank.co.in."""
+    if llm_provider() != "local-api":
+        return False
+    if os.getenv("LLM_IS_LOCAL", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    from urllib.parse import urlparse
+    return _host_is_internal(urlparse(os.getenv("LLM_BASE_URL", "")).hostname or "")
+
+
+def bot_data_policy() -> str:
+    v = (os.getenv("REGDRIFT_BOT_DATA") or "allow").strip().lower()
+    return "local-only" if v in ("local-only", "local", "strict", "private") else "allow"
+
+
+def bot_data_blocked() -> bool:
+    """True when bot details must not go into a prompt: policy local-only and the model is outside the bank."""
+    if llm_enabled() and bot_data_policy() == "local-only" and not llm_is_local():
+        from urllib.parse import urlparse
+        _say_once("  [REGDRIFT_BOT_DATA=local-only: bot details are not sent to %s; those steps run without the model]",
+                  "Groq" if llm_provider() == "groq" else (urlparse(os.getenv("LLM_BASE_URL", "")).hostname or "the model"))
+        return True
+    return False
+
+
+def prompt_params():
+    """Setting names offered to the model in extraction prompts, or a note when they must stay inside the bank."""
+    return "(not shared: bot settings stay inside the bank; invent descriptive names)" if bot_data_blocked() else known_params()
+
+
+def _chat(base_url, key, model, prompt):
+    body = {"model": model, "temperature": 0, "messages": [{"role": "user", "content": prompt}]}
+    headers = {"Content-Type": "application/json", "Accept": "application/json",
+               "User-Agent": f"regdrift/{__version__} (+https://github.com/Ajitesh1234/RegDrift)"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", json.dumps(body).encode(), headers)
     deadline = _llm_deadline.get()
-    timeout = 90 if deadline is None else max(5.0, min(90.0, deadline - time.monotonic()))
+    cap = float(os.getenv("LLM_TIMEOUT") or 90)  # local CPU models can be slow: raise LLM_TIMEOUT and REGDRIFT_JOB_BUDGET
+    timeout = cap if deadline is None else max(5.0, min(cap, deadline - time.monotonic()))
     out = json.load(_retry(lambda: urllib.request.urlopen(req, timeout=timeout), deadline=deadline))
     return out["choices"][0]["message"]["content"]
 
 
+def _groq_chat(key, model, prompt):
+    return _chat(GROQ_URL, key, model, prompt)
+
+
+def _parse_json(text):
+    text = re.sub(r"(?s)<think>.*?</think>", "", text or "")  # reasoning models print their thinking first
+    m = re.search(r"(\[.*\]|\{.*\})", text, re.S)
+    return json.loads(m.group(1)) if m else None
+
+
 def llm_json(prompt: str):
-    """Ask Groq for JSON. Tries several models; uses the first one the account can access."""
-    key = os.getenv("GROQ_API_KEY")
-    if not key or out_of_time():
+    """Ask the configured model for JSON; None when no model is set, time is up, or the answer is unusable."""
+    provider = llm_provider()
+    if not provider or out_of_time():
         return None
+    if provider == "local-api":
+        model = os.getenv("LLM_MODEL")
+        if not model:
+            _say_once("  [LLM_BASE_URL is set but LLM_MODEL is not (for example qwen2.5:7b-instruct); using the fallback]")
+            return None
+        try:
+            return _parse_json(_chat(os.getenv("LLM_BASE_URL"), os.getenv("LLM_API_KEY"), model, prompt))
+        except Exception as e:
+            log.warning("  [local model failed, using fallback: %s]", e)
+            return None
+    key = os.getenv("GROQ_API_KEY")
     models = [os.getenv("GROQ_MODEL")] if os.getenv("GROQ_MODEL") else (
         [_groq["model"]] if "model" in _groq else GROQ_MODELS)
     for model in models:
         try:
             text = _groq_chat(key, model, prompt)
             _groq["model"] = model
-            m = re.search(r"(\[.*\]|\{.*\})", text, re.S)
-            return json.loads(m.group(1)) if m else None
+            return _parse_json(text)
         except Exception as e:
             body = ""
             if hasattr(e, "read"):
@@ -149,7 +247,19 @@ def llm_json(prompt: str):
 
 
 def active_model() -> str:
+    if llm_provider() == "local-api":
+        return os.getenv("LLM_MODEL") or ""
     return _groq.get("model", "")
+
+
+def llm_audit() -> Dict[str, Any]:
+    """What the report records about the model: where it ran and whether bot details could reach it."""
+    from urllib.parse import urlparse
+    p = llm_provider()
+    return {"provider": p or "none", "model": active_model(),
+            "host": (urlparse(os.getenv("LLM_BASE_URL", "")).hostname or "") if p == "local-api" else ("api.groq.com" if p else ""),
+            "on_bank_network": llm_is_local(), "bot_data_policy": bot_data_policy(),
+            "bot_data_sent_to_model": bool(p) and not bot_data_blocked()}
 
 
 # ====================================================================== LoRA extractor (optional)
@@ -396,7 +506,7 @@ def rules_extract_clause(body: str):
 
 def llm_extract_clause(body: str):
     """Clause -> list of raw obligations from Groq; None when the LLM is unavailable (so [] really means 'no rule')."""
-    r = llm_json(PROMPT_CLAUSE.format(clause=body, params=known_params()))
+    r = llm_json(PROMPT_CLAUSE.format(clause=body, params=prompt_params()))
     return None if r is None else _as_list(r)
 
 
@@ -690,7 +800,7 @@ def verify_matches(obs):
         if param in known and _param_coverage(param, rule) < 1.0:
             key = (param, rule)
             if key not in cache:
-                r = llm_json(PROMPT_VERIFY.format(param=param, meaning=_setting_meaning(param), rule=rule))
+                r = None if bot_data_blocked() else llm_json(PROMPT_VERIFY.format(param=param, meaning=_setting_meaning(param), rule=rule))
                 cache[key] = isinstance(r, dict) and str(r.get("concerns_setting")).strip().lower() == "false"
             if cache[key]:
                 slug = "_".join(re.sub(r"[^a-z0-9 ]+", "", rule.lower()).split()[:5]) or "rule"
@@ -709,9 +819,56 @@ def clause_body(label, text):
     return None
 
 
-MAX_WORDING = re.compile(r"(?i)\b(not\s+exceed(?:ing)?|exceed|not\s+more\s+than|no\s+more\s+than|at\s+most|maximum|max|"
+WORD_NUMBERS = {w: n for n, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
+WORD_NUMBERS.update(fifteen=15, twenty=20, thirty=30, forty=40, fifty=50, sixty=60, ninety=90, hundred=100)
+
+
+def clause_bodies(text):
+    """[(label, text after the label)] for every numbered clause, in order. The label's own number is left out, so
+    clause '2.' does not appear to mention the number 2."""
+    ms = list(CLAUSE_RE.finditer(text))
+    return [(norm_clause(f"Clause {m.group(1) or m.group(2)}"), text[m.start(3):ms[i + 1].start() if i + 1 < len(ms) else len(text)])
+            for i, m in enumerate(ms)]
+
+
+def numbers_in(text) -> set:
+    """Numbers written as digits or as words ('two years')."""
+    found = {n for x in NUM_RE.findall(text) if (n := _num(x)) is not None}
+    return found | {float(WORD_NUMBERS[w]) for w in re.findall(r"[a-z]+", text.lower()) if w in WORD_NUMBERS}
+
+
+def fix_clause_label(ob, text):
+    """The model sometimes files a rule under the wrong clause (a record-keeping rule from paragraph 3 reported as
+    clause (d)). Clause labels are part of the ticket, so a wrong one splits or merges tickets between runs. For a
+    rule with a number: when the clause it names never mentions that number, and exactly one other clause does and
+    talks about the same things, the label is moved there. Anything less clear is left as it was."""
+    val = ob.get("required_value")
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not text:
+        return ob
+    bodies = clause_bodies(text)
+    own = [b for lab, b in bodies if lab == ob.get("clause")]
+    if any(float(val) in numbers_in(b) for b in own):
+        return ob
+    rule = _stems(ob.get("summary", ""))
+    score = {}
+    for lab, b in bodies:
+        if lab != ob.get("clause") and float(val) in numbers_in(b):
+            score[lab] = max(score.get(lab, 0), len(rule & _stems(b)))
+    ranked = sorted(score.items(), key=lambda x: -x[1]) + [("", 0), ("", 0)]
+    (new, best), (_, runner_up) = ranked[0], ranked[1]
+    # a clear winner only: shares enough wording, and clearly more than any other clause with that number
+    # (stray numbers such as page numbers make a second clause 'contain' the value)
+    if not new or best < max(MIN_SHARED_STEMS, 3) or best - runner_up < 2:
+        return ob
+    log.info("  [%s: the value %s is not in that clause; %s states it, so the rule is filed under %s]",
+             ob.get("clause", "?"), val, new, new)
+    return {**ob, "clause": new}
+
+
+MAX_WORDING = re.compile(r"(?i)\b(not\s+exceed(?:ing)?|exceed|not\s+more\s+than|no\s+more\s+than|at\s+most|maximum|"
                          r"up\s?to|ceiling|cap(?:ped)?|threshold|limit)\b")
-MIN_WORDING = re.compile(r"(?i)\b(at\s+least|not\s+less\s+than|no\s+less\s+than|minimum|min|floor)\b")
+# no bare "min"/"max": "30 min" is minutes
+MIN_WORDING = re.compile(r"(?i)\b(at\s+least|not\s+less\s+than|no\s+less\s+than|minimum|floor)\b")
 EXACT_WORDING = re.compile(r"(?i)\b(exactly|fixed\s+at|(?:policy\s+|reverse\s+)?repo\s+rate|bank\s+rate|policy\s+rate|"
                            r"standing\s+deposit|marginal\s+standing|crr|slr|cash\s+reserve\s+ratio|statutory\s+liquidity)\b")
 
@@ -724,11 +881,15 @@ def fix_limit_operator(ob, text=""):
     val = ob.get("required_value")
     if ob.get("operator") != "==" or isinstance(val, bool) or not isinstance(val, (int, float)):
         return ob
-    summary = ob.get("summary", "")
-    words = f"{summary} {clause_body(ob.get('clause'), text) or ''}"
-    if EXACT_WORDING.search(words):
+    summary, body = ob.get("summary", ""), clause_body(ob.get("clause"), text) or ""
+    if EXACT_WORDING.search(f"{summary} {body}"):
         return ob
-    is_min, is_max = bool(MIN_WORDING.search(summary)), bool(MAX_WORDING.search(words))
+    is_min, is_max = bool(MIN_WORDING.search(summary)), bool(MAX_WORDING.search(summary))
+    if not is_min and not is_max:
+        # the summary is neutral: read only the circular's sentences that state this number, never the whole clause
+        # (a clause can set a minimum for one thing and a maximum for another)
+        near = " ".join(x for x in re.split(r"(?<=[.;:])\s+", body) if float(val) in numbers_in(x))
+        is_min, is_max = bool(MIN_WORDING.search(near)), bool(MAX_WORDING.search(near))
     if is_min == is_max:
         return ob
     op = ">=" if is_min else "<="
@@ -801,7 +962,7 @@ def llm_extract_text(text: str, stats=None, on_progress=None):
         if on_progress:
             on_progress(i, len(pieces))
         attempted += 1
-        r = llm_json(PROMPT_EXTRACT.format(text=piece, params=known_params()))
+        r = llm_json(PROMPT_EXTRACT.format(text=piece, params=prompt_params()))
         if r is None:
             log.warning("  [section %d of %d could not be read by the LLM]", i, len(pieces))
             continue
@@ -838,7 +999,7 @@ def extract(state: State) -> State:
             raw += [{**o, "clause": clause, "summary": body} for o in rules_extract_clause(body)]
     obs = [v for o in raw if (v := validate_obligation(o))]
     # operator first, on the rule's own wording (fix_changed_limit appends a "Revised limit" note of its own)
-    obs = [fix_frequency(fix_percent(fix_changed_limit(fix_limit_operator(o, text), text))) for o in obs]
+    obs = [fix_frequency(fix_percent(fix_changed_limit(fix_limit_operator(fix_clause_label(o, text), text), text))) for o in obs]
     meta = sum(is_meta_rule(o) for o in obs)
     if meta:
         log.info("  [set aside %d commencement/repeal/applicability notice(s): they are about the circular, not a bot]", meta)
@@ -848,7 +1009,7 @@ def extract(state: State) -> State:
     if len(obs) < len(raw):
         log.warning("  [dropped %d malformed obligation(s) from %s output]", len(raw) - len(obs), backend)
     log.info("[2/5] Extracted %d measurable obligations (%s)", len(obs), backend)
-    return {"obligations": obs, "extractor": backend, "coverage": coverage if os.getenv("GROQ_API_KEY") else {}}
+    return {"obligations": obs, "extractor": backend, "coverage": coverage if llm_enabled() else {}}
 
 
 # ====================================================================== Node 3: impact analysis (RAG)
@@ -1101,11 +1262,11 @@ def judge(imp):
         # related is not the owner. Asking the LLM here only produces noise.
         return {"status": "not_applicable", "confidence": 0.8,
                 "reason": f"'{param}' is tracked by another bot; this bot does not own it."}
-    if out_of_time() and os.getenv("GROQ_API_KEY"):
+    if out_of_time() and llm_enabled():
         return {"status": "not_applicable", "confidence": 0.0, "unchecked": True,
                 "reason": "Not checked: the time limit for this check was reached."}
-    r = llm_json(PROMPT_REASON.format(rule=ob["summary"], bot=bot["name"], platform=bot["platform"],
-                                      desc=bot["description"], params=bot["parameters"]))
+    r = None if bot_data_blocked() else llm_json(PROMPT_REASON.format(
+        rule=ob["summary"], bot=bot["name"], platform=bot["platform"], desc=bot["description"], params=bot["parameters"]))
     if isinstance(r, dict) and r.get("status") in STATUSES:
         try:
             conf = max(0.0, min(1.0, float(r.get("confidence", 0.5))))
@@ -1183,22 +1344,76 @@ def jira_request(path, body=None):
     return json.load(_retry(lambda: urllib.request.urlopen(req, timeout=30)))
 
 
+def finding_setting(f) -> str:
+    """The bot setting a finding is about, which tells two rules of one clause apart. Only a setting the bot really has
+    counts: a name the model made up (for a rule no setting matches) can change between runs and would split tickets."""
+    param = str((f.get("obligation") or {}).get("parameter") or "")
+    if not param:
+        return ""
+    bot = next((b for b in load_bots() if b.get("id") == f.get("bot_id") or b.get("name") == f.get("bot")), None)
+    return param if bot and param in bot.get("parameters", {}) else ""
+
+
 def ticket_summary(f):
     ref = f" ({f['ref']})" if f.get("ref") else ""
-    return f"[RegDrift] {f['bot']} {f['status']} - {f['clause']}{ref}"
+    setting = f" [setting: {finding_setting(f)}]" if finding_setting(f) else ""
+    return f"[RegDrift] {f['bot']} {f['status']} - {f['clause']}{ref}{setting}"
 
 
 SUMMARY_RE = re.compile(
-    r"^\[RegDrift\]\s+(.+?)\s+(?:violating|at_risk|optional_gap)\s+-\s+(.+?)(?:\s+\(([^()]*/[^()]*)\))?$")
+    r"^\[RegDrift\]\s+(.+?)\s+(violating|at_risk|optional_gap)\s+-\s+(.+?)(?:\s+\(([^()]*/[^()]*)\))?"
+    r"(?:\s+\[setting:\s*([^\]]+)\])?$")
 
 
-def ticket_key(bot, clause, ref):
-    return (str(bot).strip().lower(), norm_clause(clause), (ref or "").strip())
+def ticket_key(bot, clause, ref, setting=None, status=None):
+    """(bot, clause, circular, setting, status). Titles without a setting (all tickets before v1.4.0, and rules that no
+    bot setting matches) have setting None; status None means 'any status'."""
+    return (str(bot).strip().lower(), norm_clause(clause), (ref or "").strip(), (setting or "").strip() or None,
+            status or None)
+
+
+def finding_key(f):
+    return ticket_key(f["bot"], f["clause"], f.get("ref"), finding_setting(f), f.get("status"))
 
 
 def key_from_summary(summary):
     m = SUMMARY_RE.match(summary.strip())
-    return ticket_key(m.group(1), m.group(2), m.group(3)) if m else None
+    return ticket_key(m.group(1), m.group(3), m.group(4), m.group(5), m.group(2)) if m else None
+
+
+class FiledTickets:
+    """Which findings already have a ticket.
+    - A title with a setting matches the finding for that bot, clause, circular and setting, whatever its status now.
+    - A title without one accounts for exactly one finding of its bot, clause, circular and status (the most severe
+      asks first). Old tickets are never filed again, and a second, different breach in that clause is still filed."""
+    ORDER = {"violating": 0, "at_risk": 1, "optional_gap": 2}
+
+    def __init__(self, keys=()):
+        keys = [k for k in keys if k]
+        self.exact = {k[:4] for k in keys if k[3]}
+        self.loose = Counter((k[:3], k[4] if len(k) > 4 else None) for k in keys if not k[3])
+
+    def claim(self, f):
+        """'exact', 'loose' (matched a title without a setting) or False."""
+        k = finding_key(f)
+        if k[3] and k[:4] in self.exact:
+            return "exact"
+        for slot in ((k[:3], k[4]), (k[:3], None)):
+            if self.loose[slot] > 0:
+                self.loose[slot] -= 1
+                return "loose"
+        return False
+
+    def add(self, f):
+        """Record a ticket just filed, so a twin finding later in the same run is not filed again. Titles without a
+        setting cannot tell twins apart, and two such findings are two different rules, so nothing is recorded."""
+        k = finding_key(f)
+        if k[3]:
+            self.exact.add(k[:4])
+
+    @classmethod
+    def in_claim_order(cls, findings):
+        return sorted(findings, key=lambda f: cls.ORDER.get(f.get("status"), 9))
 
 
 def jira_existing():
@@ -1252,19 +1467,24 @@ def act(state: State) -> State:
     elif not tracker and ticketing.describe()["misconfigured"]:
         log.warning("  [TICKET_BACKEND=%s is set but its settings are incomplete, so no tickets are filed]",
                     os.getenv("TICKET_BACKEND"))
+    filed, keys = FiledTickets(existing), {}
+    for f in FiledTickets.in_claim_order(x for x in state["findings"] if x["status"] != "compliant"):
+        if f.get("timing") == "expired":
+            keys[id(f)] = "NOT FILED (temporary measure has ended)"
+        elif live and filed.claim(f):
+            keys[id(f)] = f"SKIPPED (already in {where})"
+        else:
+            try:
+                keys[id(f)] = tracker.create(f) if live else "DRY-RUN"
+                if live:
+                    filed.add(f)  # a twin finding later in this run is not filed again
+            except Exception as e:
+                keys[id(f)] = f"FAILED: {e}"
     for f in state["findings"]:
         if f["status"] == "compliant":
             continue
         t = {"severity": SEVERITY[f["status"]], **f, "decision": None}
-        if f.get("timing") == "expired":
-            key = "NOT FILED (temporary measure has ended)"
-        elif live and ticket_key(f["bot"], f["clause"], f.get("ref")) in existing:
-            key = f"SKIPPED (already in {where})"
-        else:
-            try:
-                key = tracker.create(f) if live else "DRY-RUN"
-            except Exception as e:
-                key = f"FAILED: {e}"
+        key = keys[id(f)]
         t["ticket_key"] = t["jira_key"] = key  # "jira_key" kept so older reports and tools still read it
         t["ticket_backend"] = tracker.name if live else None
         t["ticket_url"] = tracker.url(key) if live and not key.startswith(("SKIPPED", "FAILED", "NOT FILED")) else ""
@@ -1312,6 +1532,7 @@ def build_report(state: State, source: str) -> Dict[str, Any]:
         "coverage": state.get("coverage", {}),
         "unchecked": state.get("unchecked", 0),
         "llm_model": active_model(),
+        "llm": llm_audit(),
         "ticketing": {**ticketing.describe(), "enabled": ticketing.active() is not None and not state.get("dry_run")},
         "jira_enabled": ticketing.describe()["backend"] == "jira" and not state.get("dry_run"),
         "counts": {"obligations": len(state.get("obligations", [])), "findings": len(state.get("findings", [])),
@@ -1376,8 +1597,9 @@ def main(argv=None) -> int:
 
     log.info("\n=== RESULTS ===")
     for name, f in rows:
-        t = next((t for t in all_tickets if t["bot_id"] == f["bot_id"] and t["clause"] == f["clause"]
-                  and t.get("ref") == f.get("ref")), None)
+        t = None if f["status"] == "compliant" else next(
+            (t for t in all_tickets if t["bot_id"] == f["bot_id"] and t["clause"] == f["clause"]
+             and t.get("ref") == f.get("ref") and finding_setting(t) == finding_setting(f)), None)
         tag = f"[{t['ticket_key']}]" if t else "[no ticket needed]"
         log.info("%-12s %-28s %-10s %s: %s  %s", SEVERITY.get(f["status"], "OK"), f["bot"], f["clause"], f["status"], f["reason"], tag)
     if args.fail_on_high and any(f["status"] == "violating" for _, f in rows):

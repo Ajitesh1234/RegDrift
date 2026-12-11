@@ -56,7 +56,7 @@ real settings, and files a de-duplicated ticket (Jira, GitHub Issues, ServiceNow
 
 <br>
 
-<img src="docs/scorecard.svg" alt="184 tests pass, 42 of 42 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
+<img src="docs/scorecard.svg" alt="215 tests pass, 42 of 42 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
 
 <sub>Honest reading: the 11/11 comes from five short circulars that the extraction prompt was tuned on, so it is a best case. The 42/42 is the decision layer, which is plain code and can be tested exactly. Details in [Measured results](#-measured-results).</sub>
 
@@ -261,6 +261,30 @@ python -m unittest discover -s tests
 
 Add free keys to switch on the LLM and ticketing (see `.env.example`). With no keys everything still runs offline.
 
+### 🔒 Running the AI inside the bank
+
+A bank's bot settings are internal data. RegDrift can use a model the bank runs itself, so nothing leaves its network:
+any OpenAI-compatible server (Ollama, vLLM, LM Studio, an internal AI gateway). Set `LLM_BASE_URL` and `LLM_MODEL`
+and it is used instead of Groq.
+
+```bash
+ollama pull qwen2.5:7b-instruct
+export LLM_BASE_URL=http://localhost:11434/v1 LLM_MODEL=qwen2.5:7b-instruct REGDRIFT_BOT_DATA=local-only
+python regdrift.py circulars/rbi_fx_derivatives_2026-10-10.pdf --dry-run
+```
+
+Or everything in containers: `docker compose -f docker-compose.local-ai.yml up` (the app and Ollama on one private network).
+
+`REGDRIFT_BOT_DATA=local-only` is the safety catch: bot names, descriptions and settings are never put in a prompt for
+a model outside the bank's network (Groq, or any public address). Only the public circular text goes to such a model,
+and the steps that need bot details run without the model, as they do offline. Every report's `llm` block records the
+provider, model, host, whether it is on the bank's network, and whether bot details were sent, for the audit trail.
+A host counts as the bank's network when it is `localhost`, a private IP address, a container name, or ends in
+`.internal`/`.local`; `LLM_IS_LOCAL=1` vouches for any other internal name.
+
+Small local models extract rules less reliably than large hosted ones: measure yours with `python eval_extract.py --repeat 3`
+before relying on it. The arithmetic checks do not depend on the model at all.
+
 ### 🎫 Where tickets go
 
 Fill in one tracker; `TICKET_BACKEND` picks one by name, and when it is unset the first complete one is used (so an
@@ -272,7 +296,7 @@ existing Jira setup keeps working unchanged). All of them de-duplicate on the ti
 | Jira Server / Data Center | the same plus `JIRA_DEPLOYMENT=server`, no `JIRA_EMAIL` | `JIRA_TOKEN` is a personal access token; uses REST API v2 |
 | GitHub Issues | `GH_TOKEN`, `GH_REPO` (`GH_API_URL` for GitHub Enterprise) | in Actions set the repository variable `TICKET_BACKEND=github`; the built-in token is used |
 | ServiceNow | `SN_INSTANCE`, `SN_USER`, `SN_PASSWORD` (`SN_TABLE`, default `incident`) | High findings get urgency 1 |
-| E-mail | `SMTP_HOST`, `TICKET_EMAIL_TO` (+ port, user, password) | sent mail is remembered in `reports/sent_tickets.json`; keep that file between runs |
+| E-mail | `SMTP_HOST`, `TICKET_EMAIL_TO` (+ port, user, password) | sent mail is remembered in a ledger (`TICKET_LEDGER`); it must survive between runs (the workflow caches it, the compose file keeps it on a volume) |
 
 | Command | Purpose |
 |---|---|
@@ -332,8 +356,9 @@ docker run --rm -e GROQ_API_KEY regdrift python regdrift.py circulars --dry-run 
 ## 🗂️ Project layout
 
 ```
-regdrift.py            pipeline + CLI (LangGraph graph, validation, retries, time limit, reports)
+regdrift.py            pipeline + CLI (LangGraph graph, validation, retries, time limit, AI provider + data policy, reports)
 ticketing.py           where tickets go: Jira Cloud/Server, GitHub Issues, ServiceNow, e-mail
+docker-compose.local-ai.yml   the app plus a private Ollama model, nothing sent outside
 webapp/                web app: app.py (Starlette API) + static/ (hand-written HTML, CSS, JS)
 eval_judge.py          scores the decision layer against eval/judge_gold.json
 eval_extract.py        scores the extraction step against eval/extract_gold.json
@@ -356,6 +381,8 @@ tests/                 unit tests, run in CI         docs/        images used by
   show the pipeline works, not that it generalises to your bank's automations. Test it on circulars you did not design for.
 - **Extraction can be wrong.** LLM output is validated for shape, not truth, and the AI's answers vary between runs.
   Tickets are for a human to confirm. Rules the AI cannot tie to a bot setting never become a High on its word alone.
+- **Local models are slower and smaller.** On a CPU a 7B model can take minutes per circular (raise `LLM_TIMEOUT` and
+  `REGDRIFT_JOB_BUDGET`), and its extraction quality has not been measured here; run `eval_extract.py` on yours.
 - **Free tiers.** Groq's rate limits apply (handled with backoff and a time limit); a very long circular may be only
   partly read, and the page says so. Colab sessions disconnect (progress is saved to Drive).
 - **Bot ingestion.** `import_bot.py` reads the UiPath REFramework `Config.xlsx` layout and generic Name,Value CSVs; it was
@@ -372,7 +399,8 @@ tests/                 unit tests, run in CI         docs/        images used by
 ## 🔐 Security
 
 Secrets come from environment variables or repository secrets only and are never logged or committed (`.env` is
-git-ignored). The workflows pass inputs through environment variables, not shell interpolation.
+git-ignored). With `REGDRIFT_BOT_DATA=local-only`, bot details never reach a model outside the bank's network, and
+each report records what was sent where. The workflows pass inputs through environment variables, not shell interpolation.
 
 ## 📄 License
 
