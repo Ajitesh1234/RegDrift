@@ -56,9 +56,9 @@ real settings, and files a de-duplicated ticket (Jira, GitHub Issues, ServiceNow
 
 <br>
 
-<img src="docs/scorecard.svg" alt="215 tests pass, 42 of 42 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
+<img src="docs/scorecard.svg" alt="216 tests pass, 44 of 44 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
 
-<sub>Honest reading: the 11/11 comes from five short circulars that the extraction prompt was tuned on, so it is a best case. The 42/42 is the decision layer, which is plain code and can be tested exactly. Details in [Measured results](#-measured-results).</sub>
+<sub>Honest reading: the 11/11 comes from five short circulars that the extraction prompt was tuned on, so it is a best case. The 44/44 is the decision layer, which is plain code and can be tested exactly. Details in [Measured results](#-measured-results).</sub>
 
 ---
 
@@ -167,12 +167,12 @@ Two layers are measured separately, because they fail in different ways.
 
 ### 1. The decision layer: plain code, tested exactly
 
-`eval/judge_gold.json` holds **42 hand-labelled cases** (rule + bot setting → correct verdict): caps and floors at the
-boundary, yes/no rules, list rules with aliases, optional rules, type mismatches, dates, and "setting owned by another bot".
+`eval/judge_gold.json` holds **44 hand-labelled cases** (rule + bot setting → correct verdict): caps and floors at the
+boundary, yes/no rules, list rules with aliases, optional rules, a permitted ceiling that is exceeded, type mismatches, dates, and "setting owned by another bot".
 The expected answers were written from the rules before running the code.
 
 ```bash
-python eval_judge.py        # 42/42 correct, with per-status precision/recall and every miss listed
+python eval_judge.py        # 44/44 correct, with per-status precision/recall and every miss listed
 ```
 
 Writing the set found real bugs, now fixed: Python treats `True == 1`, so a yes/no setting could pass a numeric rule. Those

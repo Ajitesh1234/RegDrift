@@ -19,7 +19,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, TypedDict
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 log = logging.getLogger("regdrift")
 
@@ -1253,8 +1253,12 @@ def judge(imp):
         except TypeError:
             return {"status": "at_risk", "confidence": 0.5,
                     "reason": f"Cannot compare bot setting {param}={cur!r} with required {req!r}; manual review."}
-        status = "compliant" if ok else ("optional_gap" if ob.get("modality") == "permissive" else "violating")
-        verb = "now permits" if ob.get("modality") == "permissive" else "requires"
+        permissive = ob.get("modality") == "permissive"
+        # "permitted up to X" is still a ceiling: going beyond X is acting without permission, not an unused option.
+        # (Permissions to adopt something new, a yes/no option or a list item, stay optional gaps.)
+        cap = permissive and op == "<=" and isinstance(req, (int, float)) and not isinstance(req, bool)
+        status = "compliant" if ok else ("optional_gap" if permissive and not cap else "violating")
+        verb = "permits at most" if cap else "now permits" if permissive else "requires"
         reason = " ".join(f"{param} is {cur} {ob.get('unit') or ''}, rule {verb} {op} {req}.".split()).replace(" ,", ",")
         return {"status": status, "confidence": 0.95, "reason": reason}
     if any(param in b["parameters"] for b in load_bots()):
@@ -1390,13 +1394,16 @@ class FiledTickets:
 
     def __init__(self, keys=()):
         keys = [k for k in keys if k]
-        self.exact = {k[:4] for k in keys if k[3]}
+        self.exact = {k[:4]: (k[4] if len(k) > 4 else None) for k in keys if k[3]}  # key -> status in the title
+        self.filed_as = None  # after an exact claim: the status the existing ticket was filed with
         self.loose = Counter((k[:3], k[4] if len(k) > 4 else None) for k in keys if not k[3])
 
     def claim(self, f):
         """'exact', 'loose' (matched a title without a setting) or False."""
         k = finding_key(f)
+        self.filed_as = None
         if k[3] and k[:4] in self.exact:
+            self.filed_as = self.exact[k[:4]]
             return "exact"
         for slot in ((k[:3], k[4]), (k[:3], None)):
             if self.loose[slot] > 0:
@@ -1409,7 +1416,7 @@ class FiledTickets:
         setting cannot tell twins apart, and two such findings are two different rules, so nothing is recorded."""
         k = finding_key(f)
         if k[3]:
-            self.exact.add(k[:4])
+            self.exact[k[:4]] = k[4]
 
     @classmethod
     def in_claim_order(cls, findings):
@@ -1472,7 +1479,12 @@ def act(state: State) -> State:
         if f.get("timing") == "expired":
             keys[id(f)] = "NOT FILED (temporary measure has ended)"
         elif live and filed.claim(f):
-            keys[id(f)] = f"SKIPPED (already in {where})"
+            was = filed.filed_as
+            keys[id(f)] = (f"SKIPPED (already in {where})" if not was or was == f["status"] else
+                           f"SKIPPED (already in {where}, filed as {was}; now {f['status']}: update that ticket)")
+            if was and was != f["status"]:
+                log.warning("  [%s %s: the existing ticket says %s but the finding is now %s; update its severity]",
+                            f["bot"], f["clause"], was, f["status"])
         else:
             try:
                 keys[id(f)] = tracker.create(f) if live else "DRY-RUN"

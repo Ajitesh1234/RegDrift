@@ -696,6 +696,36 @@
     "modality": "permissive"
    },
    "expect": "optional_gap"
+  },
+  {
+   "id": "permissive-cap-exceeded",
+   "note": "'permitted up to 5' and the bot allows 7: beyond the permission is a breach (seen on RBI/2026-27/291 (c))",
+   "bot": "Limits-Bot",
+   "obligation": {
+    "clause": "Clause (c)",
+    "summary": "Users may be permitted positions up to 5",
+    "parameter": "max_days",
+    "operator": "<=",
+    "required_value": 5,
+    "unit": "days",
+    "modality": "permissive"
+   },
+   "expect": "violating"
+  },
+  {
+   "id": "permissive-cap-within",
+   "note": "'permitted up to 10' and the bot allows 7: inside the permission",
+   "bot": "Limits-Bot",
+   "obligation": {
+    "clause": "Clause (c)",
+    "summary": "Users may be permitted positions up to 10",
+    "parameter": "max_days",
+    "operator": "<=",
+    "required_value": 10,
+    "unit": "days",
+    "modality": "permissive"
+   },
+   "expect": "compliant"
   }
  ]
 }

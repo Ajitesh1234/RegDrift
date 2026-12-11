@@ -92,7 +92,7 @@
       const safe = typeof t.url === "string" && /^https:\/\//.test(t.url);
       return h("span", { class: "ticket" }, "Ticket ", safe ? h("a", { href: t.url, target: "_blank", rel: "noopener", text: t.key }) : t.key);
     }
-    if (t.state === "duplicate") return h("span", { class: "ticket", text: "Already in " + where });
+    if (t.state === "duplicate") return h("span", { class: "ticket", text: "Already in " + where + (t.filed_as ? ` (filed as ${String(t.filed_as).replace("_", " ")}: update it)` : "") });
     return h("span", { class: "ticket bad", text: "Could not create: " + (t.error || "try again") });
   }
 

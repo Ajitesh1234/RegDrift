@@ -246,7 +246,7 @@ def _create_tickets(job, ids):
         if how:
             if how == "loose":
                 job["loose_claims"].append(fid)
-            out[fid] = {"state": "duplicate"}
+            out[fid] = {"state": "duplicate", **({"filed_as": filed.filed_as} if filed.filed_as and filed.filed_as != f["status"] else {})}
         else:
             try:
                 key = tracker.create(f)

@@ -167,3 +167,13 @@ class ClauseLabels(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeverityChanged(WithBot):
+    def test_existing_ticket_with_an_old_severity_is_flagged(self):
+        title = "[RegDrift] Hedge-Documentation-Bot optional_gap - Clause (d) (RBI/2026-27/291) [setting: undertaking_days]"
+        filed = regdrift.FiledTickets({regdrift.key_from_summary(title)})
+        self.assertEqual(filed.claim(finding("undertaking_days", status="violating")), "exact")
+        self.assertEqual(filed.filed_as, "optional_gap")
+        self.assertEqual(filed.claim(finding("capture_hedge_undertaking")), False)
+        self.assertIsNone(filed.filed_as)
