@@ -5,6 +5,9 @@ for k in ("GROQ_API_KEY", "LORA_ADAPTER", "JIRA_URL", "JIRA_EMAIL", "JIRA_TOKEN"
           "TICKET_BACKEND", "GH_TOKEN", "SN_INSTANCE", "SMTP_HOST"):
     os.environ.pop(k, None)
 os.environ["RATE_PER_HOUR"] = "1000"
+import tempfile
+os.environ.setdefault("DATABASE_PATH", os.path.join(tempfile.mkdtemp(prefix="regdrift-test-"), "t.db"))
+os.environ.pop("AUTH_MODE", None)
 try:
     import uvicorn, multipart  # noqa: F401
     from webapp import app as webapp

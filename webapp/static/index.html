@@ -22,10 +22,15 @@
     <nav class="tabs" aria-label="Sections">
       <a href="#check" id="tab-check" class="tab">Check a circular</a>
       <a href="#bots" id="tab-bots" class="tab">Bots <span id="bot-count" class="count"></span></a>
+      <a href="#review" id="tab-review" class="tab" hidden>Approvals <span id="review-count" class="count"></span></a>
+      <a href="#audit" id="tab-audit" class="tab" hidden>Audit log</a>
+      <a href="#users" id="tab-users" class="tab" hidden>Users</a>
     </nav>
     <div class="top-end">
       <span id="mode" class="mode" role="status"></span>
       <button id="unlock-btn" class="link" type="button" hidden>Unlock ticketing</button>
+      <span id="who" class="who" hidden></span>
+      <button id="signout" class="link" type="button" hidden>Sign out</button>
     </div>
   </div>
 </header>
@@ -72,6 +77,38 @@
       <div id="bot-list" class="bot-list"></div>
     </div>
   </section>
+
+  <section id="view-review" class="view" hidden>
+    <div class="bots-in">
+      <h1 class="h1 small">Approvals</h1>
+      <p class="lede">An analyst proposes a ticket or a dismissal. A compliance officer who did not make the proposal approves or rejects it. Tickets are filed only on approval.</p>
+      <div id="review-list"></div>
+    </div>
+  </section>
+
+  <section id="view-audit" class="view" hidden>
+    <div class="bots-in">
+      <h1 class="h1 small">Audit log</h1>
+      <p class="lede">Every sign-in, check, proposal, decision and ticket, in order. Each entry carries a hash of the one before it, so a changed or removed entry shows up when the log is checked.</p>
+      <div id="audit-box"></div>
+    </div>
+  </section>
+
+  <section id="view-users" class="view" hidden>
+    <div class="bots-in">
+      <h1 class="h1 small">Users</h1>
+      <p class="lede">Analysts run checks and propose. Compliance officers also approve, but never their own proposals. Administrators manage accounts and read the audit log. New accounts must change their password at first sign-in.</p>
+      <form id="add-user" class="add-user">
+        <div><label class="label" for="nu-name">Username</label><input id="nu-name" autocomplete="off" required></div>
+        <div><label class="label" for="nu-role">Role</label>
+          <select id="nu-role"><option value="analyst">Analyst</option><option value="officer">Compliance officer</option><option value="admin">Administrator</option></select></div>
+        <div><label class="label" for="nu-pw">Temporary password</label><input id="nu-pw" type="password" autocomplete="new-password" required></div>
+        <button class="btn primary" type="submit">Add user</button>
+      </form>
+      <p id="users-err" class="err" role="alert"></p>
+      <div id="users-list"></div>
+    </div>
+  </section>
 </main>
 
 <div id="bar" class="bar" hidden>
@@ -94,6 +131,47 @@
     <div class="dialog-actions">
       <button type="button" id="unlock-cancel" class="btn">Cancel</button>
       <button type="submit" class="btn primary">Unlock</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="login" class="dialog">
+  <form method="dialog" id="login-form">
+    <h2 class="h2">Sign in to RegDrift</h2>
+    <label for="li-user" class="label">Username</label>
+    <input id="li-user" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <label for="li-pw" class="label">Password</label>
+    <input id="li-pw" type="password" autocomplete="current-password" required>
+    <p id="login-err" class="err" role="alert"></p>
+    <div class="dialog-actions"><button type="submit" class="btn primary">Sign in</button></div>
+  </form>
+</dialog>
+
+<dialog id="pwdlg" class="dialog">
+  <form method="dialog" id="pw-form">
+    <h2 class="h2">Choose a new password</h2>
+    <p id="pw-why" class="note">Your password was set by an administrator. Choose your own before you continue.</p>
+    <label for="pw-cur" class="label">Current password</label>
+    <input id="pw-cur" type="password" autocomplete="current-password" required>
+    <label for="pw-new" class="label">New password (at least 12 characters)</label>
+    <input id="pw-new" type="password" autocomplete="new-password" required>
+    <label for="pw-new2" class="label">New password again</label>
+    <input id="pw-new2" type="password" autocomplete="new-password" required>
+    <p id="pw-err" class="err" role="alert"></p>
+    <div class="dialog-actions"><button type="submit" class="btn primary">Save password</button></div>
+  </form>
+</dialog>
+
+<dialog id="reason" class="dialog">
+  <form method="dialog" id="reason-form">
+    <h2 class="h2" id="reason-title">Send for approval</h2>
+    <p id="reason-note" class="note"></p>
+    <label for="reason-text" class="label" id="reason-label">Reason</label>
+    <textarea id="reason-text" rows="4"></textarea>
+    <p id="reason-err" class="err" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="reason-cancel" class="btn">Cancel</button>
+      <button type="submit" class="btn primary" id="reason-ok">Send</button>
     </div>
   </form>
 </dialog>

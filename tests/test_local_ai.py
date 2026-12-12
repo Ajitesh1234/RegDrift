@@ -1,4 +1,5 @@
-import io, json, os, sys, threading, unittest
+import io, json, os, sys, tempfile, threading, unittest
+os.environ.setdefault("DATABASE_PATH", os.path.join(tempfile.mkdtemp(prefix="regdrift-test-"), "t.db"))
 from http.server import BaseHTTPRequestHandler, HTTPServer
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AI_VARS = ("GROQ_API_KEY", "GROQ_MODEL", "LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_IS_LOCAL", "REGDRIFT_BOT_DATA",

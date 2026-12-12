@@ -56,7 +56,7 @@ real settings, and files a de-duplicated ticket (Jira, GitHub Issues, ServiceNow
 
 <br>
 
-<img src="docs/scorecard.svg" alt="216 tests pass, 44 of 44 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
+<img src="docs/scorecard.svg" alt="244 tests pass, 44 of 44 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
 
 <sub>Honest reading: the 11/11 comes from five short circulars that the extraction prompt was tuned on, so it is a best case. The 44/44 is the decision layer, which is plain code and can be tested exactly. Details in [Measured results](#-measured-results).</sub>
 
@@ -335,6 +335,51 @@ sleep when idle, so the first visit can take about a minute. The samples the pag
 
 </details>
 
+### 👥 Team mode: sign-in, maker-checker, audit log
+
+For a bank team the web app runs with personal accounts instead of one shared access code. It switches to this mode
+by itself as soon as one account exists; in production also set `AUTH_MODE=users`, so an empty or missing database
+can never reopen the app to everyone. Everything is kept in one SQLite file
+(`DATABASE_PATH`, default `data/regdrift.db`); back it up like any other system of record.
+
+| Role | Can do |
+|---|---|
+| Analyst | run checks, propose a ticket or a dismissal (a dismissal needs a written reason) |
+| Compliance officer | everything an analyst can, plus approve or reject proposals, but **never their own**; read the audit log |
+| Administrator | add, disable and re-enable accounts, reset passwords, read the audit log (does not run checks or approve) |
+
+- **Maker-checker.** A ticket reaches the tracker only when a second person approves it. The direct "create tickets"
+  route and the shared access code are switched off in this mode. If the tracker is down, the proposal stays waiting;
+  if the server dies mid-decision, the proposal goes back to waiting after 5 minutes (logged), and a ticket that was
+  already filed is recorded rather than filed again.
+- **Audit log.** Sign-ins (and failed ones), checks with the circular's SHA-256, proposals, decisions, tickets, account
+  changes and exports are appended to a log in which each entry carries a hash of the one before. The database refuses
+  edits and deletions of that table, and if someone works around that, the check names the first entry that was changed
+  or is missing. Set `AUDIT_KEY` to a long random secret so the hashes are keyed (HMAC-SHA256): without the key, nobody
+  who can only edit the file can rebuild a consistent chain. Entries written before the key was set stay valid and
+  are counted as unkeyed; a new key or a missing key shows up as a break, so keep the key with your other secrets. Officers and admins see the result on the **Audit log** tab
+  and can download the whole log as JSON lines.
+- **Accounts.** Passwords are stored as scrypt hashes, must be 12+ characters, and a temporary password must be changed
+  at first sign-in. Five wrong passwords lock the account for 15 minutes; every failure gets the same message, and more than 20
+  failures from one address in 15 minutes pause sign-in from there. Addresses come from the nearest proxy
+  (`TRUST_PROXY`, default 1 hop as on Render or behind nginx; set 0 if the app is reached directly).
+  Sessions are random tokens in an HttpOnly, SameSite=Strict cookie (Secure over HTTPS), end after 30 idle minutes or
+  8 hours (`SESSION_IDLE_MINUTES`, `SESSION_HOURS`), and end at once when an account is disabled or its password reset.
+  Every change request must carry an `X-RegDrift` header, which a page on another site cannot add.
+
+```bash
+python -m webapp.store add-user admin --role admin     # asks for a temporary password
+python -m webapp.store add-user priya --role analyst
+python -m webapp.store users
+python -m webapp.store verify-audit                    # prints the head hash; keep a copy outside the server
+python -m webapp.store export-audit > audit.jsonl
+```
+
+On a host without a shell (such as Render), set `REGDRIFT_ADMIN_USER` and `REGDRIFT_ADMIN_PASSWORD` once: the first
+administrator is created at start-up if there are no accounts yet. Then remove the password variable and add the other
+people from the **Users** tab. On Render's free plan the disk is wiped on every deploy, so for real use attach a
+persistent disk and point `DATABASE_PATH` at it.
+
 <details>
 <summary><b>Dashboard and Docker</b></summary>
 
@@ -359,7 +404,8 @@ docker run --rm -e GROQ_API_KEY regdrift python regdrift.py circulars --dry-run 
 regdrift.py            pipeline + CLI (LangGraph graph, validation, retries, time limit, AI provider + data policy, reports)
 ticketing.py           where tickets go: Jira Cloud/Server, GitHub Issues, ServiceNow, e-mail
 docker-compose.local-ai.yml   the app plus a private Ollama model, nothing sent outside
-webapp/                web app: app.py (Starlette API) + static/ (hand-written HTML, CSS, JS)
+webapp/                web app: app.py (Starlette API), store.py (accounts, approvals, audit log; admin CLI),
+                       static/ (hand-written HTML, CSS, JS)
 eval_judge.py          scores the decision layer against eval/judge_gold.json
 eval_extract.py        scores the extraction step against eval/extract_gold.json
 eval/                  hand-labelled sets, and the circular texts they refer to
@@ -394,13 +440,18 @@ tests/                 unit tests, run in CI         docs/        images used by
   judged. If no bot owns the setting, related bots are flagged *at risk* (never High) for manual review.
 - **Scanned PDFs** (images) need OCR first; text-based PDFs only.
 - **LoRA quality scales with reviewed data.** A few dozen examples gives a proof of concept, not a production model.
+- **Team mode covers the web app.** The scheduled command-line run (GitHub Actions) still files tickets directly; for
+  maker-checker on everything, run it with `--dry-run` or `TICKET_BACKEND=none` and act through the web app. The audit
+  chain shows changes and gaps, but cutting entries off the end is only caught if you kept an earlier head hash
+  (`verify-audit` prints it). One SQLite file suits one server with one worker process (the default); several servers or workers would need a
+  shared database. The public demo (no accounts) stores nothing on disk.
 - Not legal or compliance advice. Always confirm circulars at rbi.org.in.
 
 ## 🔐 Security
 
 Secrets come from environment variables or repository secrets only and are never logged or committed (`.env` is
 git-ignored). With `REGDRIFT_BOT_DATA=local-only`, bot details never reach a model outside the bank's network, and
-each report records what was sent where. The workflows pass inputs through environment variables, not shell interpolation.
+each report records what was sent where. In team mode, see the account and audit-log notes above. The workflows pass inputs through environment variables, not shell interpolation.
 
 ## 📄 License
 

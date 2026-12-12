@@ -3,7 +3,9 @@
 #   docker compose -f docker-compose.local-ai.yml exec ollama ollama pull qwen2.5:7b-instruct   (once, ~4.7 GB)
 #   open http://localhost:7860
 # The ollama service has no published port, so only the app can reach it. Tickets: add one tracker's variables
-# (see .env.example) and APP_ACCESS_CODE under the app's environment, or put them in a .env file next to this one.
+# (see .env.example) under the app's environment, or put them in a .env file next to this one.
+# Team sign-in (recommended for a bank): set AUDIT_KEY in .env, then create the first administrator once:
+#   docker compose -f docker-compose.local-ai.yml exec regdrift python -m webapp.store add-user admin --role admin
 services:
   ollama:
     image: ollama/ollama:0.5.7
@@ -31,6 +33,9 @@ services:
       LLM_TIMEOUT: "300"
       REGDRIFT_JOB_BUDGET: "1800"
       TICKET_LEDGER: /app/data/sent_tickets.json   # e-mail tickets: kept on the volume below
+      DATABASE_PATH: /app/data/regdrift.db          # accounts, approvals and the audit log: same volume
+      AUTH_MODE: users                              # sign-in always required (create the first admin as shown above)
+      TRUST_PROXY: "0"                              # reached directly, not through a proxy
     volumes:
       - regdrift-data:/app/data
     restart: unless-stopped
