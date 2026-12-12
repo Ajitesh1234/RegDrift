@@ -173,7 +173,7 @@ def _public_finding(i, f):
             "confidence": f["confidence"], "reason": f["reason"], "modality": ob.get("modality"),
             "parameter": param, "operator": ob.get("operator"), "required": ob.get("required_value"),
             "unit": ob.get("unit", ""), "basis": "setting" if has else "description",
-            "current": f["_bot_params"].get(param) if has else None}
+            "current": f["_bot_params"].get(param) if has else None, "review": f.get("review") or []}
 
 
 def _save(fn):

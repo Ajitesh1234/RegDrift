@@ -38,6 +38,8 @@ def ticket_text(f) -> str:
     """Plain-text ticket body, the same for every tracker."""
     text = (f"{f['clause']}: {f['rule']}\n\nStatus: {f['status']} (confidence {f['confidence']})\n"
             f"Reason: {f['reason']}\nBot: {f['bot']} [{f['platform']}]\nCircular: {f.get('ref') or 'n/a'}")
+    if f.get("review"):
+        text += "\nNeeds review: " + " ".join(f["review"])
     if f.get("timing") == "upcoming" and f.get("effective_from"):
         text += f"\nTiming: not in force yet; takes effect {f['effective_from']}. Update the bot before then."
     return text

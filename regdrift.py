@@ -19,7 +19,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, TypedDict
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 log = logging.getLogger("regdrift")
 
@@ -1180,7 +1180,8 @@ def retrieve(state: State) -> State:
                             bound[bid], rebound[bid] = us[0], alt
         for bid, score in hits.items():
             o = rebound.get(bid) or (ob if bound.get(bid, ob.get("parameter")) == ob.get("parameter") else {**ob, "parameter": bound[bid]})
-            impacts.append({"obligation": o, "bot": by_id[bid], "score": round(score, 2)})
+            impacts.append({"obligation": o, "bot": by_id[bid], "score": round(score, 2),
+                            "by_similar_name": o.get("parameter") != ob.get("parameter")})
     log.info("[3/5] Retrieved %d (rule, bot) pairs", len(impacts))
     return {"impacts": impacts}
 
@@ -1291,6 +1292,79 @@ def judge(imp):
             "reason": f"Bot touches this area but exposes no '{param}' setting; needs manual review."}
 
 
+# ---------------------------------------------------------------- review queue: which findings should a person check first?
+SCALE_WORDS = {"thousand": 1e3, "lakh": 1e5, "lakhs": 1e5, "million": 1e6, "crore": 1e7, "crores": 1e7, "billion": 1e9}
+UNITS_WORDS = "one two three four five six seven eight nine".split()
+TEENS = "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def _spelled_numbers(text) -> set:
+    """'fourteen', 'forty-five': number words that numbers_in() does not know."""
+    low, found = text.lower(), {float(10 + i) for i, w in enumerate(TEENS) if re.search(rf"\b{w}\b", text.lower())}
+    for m in re.finditer(rf"\b({'|'.join(TENS)})\b(?:[\s-]+({'|'.join(UNITS_WORDS)})\b)?", low):
+        found.add(float(20 + 10 * TENS.index(m.group(1)) + (UNITS_WORDS.index(m.group(2)) + 1 if m.group(2) else 0)))
+    return found
+
+
+def _number_in_source(val, unit, text) -> bool:
+    """Is this number stated in the circular? A converted number counts only when the circular says so next to it:
+    'USD 5 million' covers 5000000, '2 years' covers 24 months, '250 basis points' covers 2.5 per cent."""
+    body = re.sub(rf"(?m)^\s*{NUM_START}", " ", text)  # clause labels are not values
+    found = numbers_in(body) | _spelled_numbers(body)
+    for m in re.finditer(r"(\d[\d,]*(?:\.\d+)?|[a-z]+)[\s-]*(thousand|lakhs?|million|crores?|billion|years?|basis points?|bps)\b", body.lower()):
+        n = _num(m.group(1)) if m.group(1)[0].isdigit() else next(iter(sorted(numbers_in(m.group(1)) | _spelled_numbers(m.group(1)))), None)
+        if n is None:
+            continue
+        word, u = m.group(2), str(unit).lower()
+        if word in SCALE_WORDS:
+            found.add(n * SCALE_WORDS[word])
+        elif word.startswith("year") and "month" in u:
+            found.add(n * 12)
+        elif not word.startswith("year") and ("%" in u or "percent" in u or "per cent" in u):
+            found.add(n / 100)
+    return any(abs(val - n) < 1e-6 for n in found)
+
+
+def _item_in_source(item, text) -> bool:
+    words = {_singular(w) for w in _norm_item(text).split()}
+    return any(_singular(w) in words for w in _norm_item(item).split() if w not in STOP_WORDS)
+
+
+def review_reasons(imp, judged, extractor, text) -> List[str]:
+    """Why this finding should not be acted on without a person reading the circular. Empty means the rule was read from
+    the text and compared with a bot setting of the same name. These are checks on evidence, not the model's own opinion
+    of how sure it is."""
+    ob, out = imp["obligation"], []
+    if extractor == "rules" and llm_enabled():
+        out.append("The AI returned no rules or could not be reached, so only simple keyword rules were used.")
+    if ob.get("parameter") not in imp["bot"]["parameters"]:
+        out.append("No bot setting matches this rule, so this is a judgement from the bot's description.")
+    elif judged.get("confidence", 0) < 0.9:
+        out.append("The bot setting could not be compared with the rule automatically.")
+    if imp.get("by_similar_name"):
+        out.append("The bot setting was matched by a similar name, not the exact name.")
+    val = ob.get("required_value")
+    if text and isinstance(val, (int, float)) and not isinstance(val, bool):
+        if not _number_in_source(float(val), ob.get("unit", ""), text):
+            out.append(f"The number {val:g} was not found in the circular.")
+    if text and ob.get("unit") == "date":
+        if val not in {parse_date(m.group(0)) for m in DATE_FIND.finditer(text)}:
+            out.append(f"The date {val} was not found in the circular.")
+    if text and ob.get("operator") == "contains" and not _item_in_source(val, text):
+        out.append(f"'{val}' was not found in the circular.")
+    if text and extractor in ("llm", "lora"):
+        words = _stems(ob.get("summary", ""))
+        if words and len(words & _stems(text)) / len(words) < 0.5:
+            out.append("Much of the rule's wording is not in the circular.")
+    return out
+
+
+def hold_unsure() -> bool:
+    """Automated runs do not file findings that need review unless this is switched off."""
+    return (os.getenv("REGDRIFT_HOLD_UNSURE") or "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def reason(state: State) -> State:
     findings, skipped, seen, unchecked = [], [], set(), 0
     progress = state.get("on_progress")
@@ -1315,7 +1389,7 @@ def reason(state: State) -> State:
                      "not checked, out of time" if j.get("unchecked") else "not applicable")
             skipped.append({**base, **j})
             continue
-        findings.append({**base, **j})
+        findings.append({**base, **j, "review": review_reasons(imp, j, state.get("extractor", ""), state.get("circular_text", ""))})
     if unchecked:
         log.warning("  [time limit reached: %d rule and bot pair(s) were not checked]", unchecked)
     log.info("[4/5] Judged %d findings", len(findings))
@@ -1485,6 +1559,8 @@ def act(state: State) -> State:
             if was and was != f["status"]:
                 log.warning("  [%s %s: the existing ticket says %s but the finding is now %s; update its severity]",
                             f["bot"], f["clause"], was, f["status"])
+        elif live and f.get("review") and hold_unsure():
+            keys[id(f)] = "HELD FOR REVIEW"
         else:
             try:
                 keys[id(f)] = tracker.create(f) if live else "DRY-RUN"
@@ -1499,10 +1575,13 @@ def act(state: State) -> State:
         key = keys[id(f)]
         t["ticket_key"] = t["jira_key"] = key  # "jira_key" kept so older reports and tools still read it
         t["ticket_backend"] = tracker.name if live else None
-        t["ticket_url"] = tracker.url(key) if live and not key.startswith(("SKIPPED", "FAILED", "NOT FILED")) else ""
+        t["ticket_url"] = tracker.url(key) if live and not key.startswith(("SKIPPED", "FAILED", "NOT FILED", "HELD")) else ""
         tickets.append(t)
-    new = sum(1 for t in tickets if not t["ticket_key"].startswith(("DRY-RUN", "SKIPPED", "FAILED", "NOT FILED")))
+    new = sum(1 for t in tickets if not t["ticket_key"].startswith(("DRY-RUN", "SKIPPED", "FAILED", "NOT FILED", "HELD")))
     skipped = sum(1 for t in tickets if t["ticket_key"].startswith("SKIPPED"))
+    held = sum(1 for t in tickets if t["ticket_key"].startswith("HELD"))
+    if held:
+        log.warning("  [%d finding(s) held for review and not filed: see the reasons below]", held)
     log.info("[5/5] %d findings: %d new tickets in %s, %d already existed" % (len(tickets), new, where, skipped) if live
              else "[5/5] %d findings (dry-run, no tickets created)" % len(tickets))
     return {"tickets": tickets}
@@ -1611,9 +1690,18 @@ def main(argv=None) -> int:
     for name, f in rows:
         t = None if f["status"] == "compliant" else next(
             (t for t in all_tickets if t["bot_id"] == f["bot_id"] and t["clause"] == f["clause"]
-             and t.get("ref") == f.get("ref") and finding_setting(t) == finding_setting(f)), None)
+             and t.get("ref") == f.get("ref") and finding_setting(t) == finding_setting(f)
+             and t.get("rule") == f.get("rule") and t.get("status") == f.get("status")), None)
         tag = f"[{t['ticket_key']}]" if t else "[no ticket needed]"
         log.info("%-12s %-28s %-10s %s: %s  %s", SEVERITY.get(f["status"], "OK"), f["bot"], f["clause"], f["status"], f["reason"], tag)
+        for why in f.get("review") or []:
+            log.info("%-12s needs review: %s", "", why)
+    held = sum(t["ticket_key"].startswith("HELD") for t in all_tickets)
+    if held:
+        note = f"{held} finding(s) HELD FOR REVIEW: no ticket was filed for them. Check them in the web app."
+        if os.getenv("GITHUB_ACTIONS"):
+            print(f"::warning title=RegDrift::{note}")  # shows on the run's summary page
+        log.warning(note)
     if args.fail_on_high and any(f["status"] == "violating" for _, f in rows):
         log.error("FAIL: High-severity compliance finding(s) present (--fail-on-high)")
         rc = max(rc, 2)

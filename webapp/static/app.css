@@ -139,6 +139,7 @@ textarea { resize: vertical; margin-top: 8px; font-size: 14px; }
 .sev { margin-left: auto; font-weight: 700; font-size: 13.5px; color: var(--c); }
 .sev small { font-weight: 500; color: var(--ink-3); margin-left: 8px; }
 .f-rule { margin: 6px 0 4px; max-width: 70ch; color: var(--ink); }
+.f-review { margin: 12px 0 0; font-size: 14px; }
 .f-why { margin: 10px 0 0; color: var(--ink-2); max-width: 70ch; font-size: 14.5px; }
 .f-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
 .seg { display: inline-flex; border: 1px solid var(--ink-3); border-radius: 4px; overflow: hidden; }

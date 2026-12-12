@@ -120,6 +120,11 @@
     return h("span", { class: "ticket bad", text: "Could not create: " + (t.error || "try again") });
   }
 
+  function reviewNote(f) {
+    if (!f.review || !f.review.length) return null;
+    return h("div", { class: "notice warn f-review" }, h("b", { text: "Needs review" }), ...f.review.map((t) => h("p", { text: t })));
+  }
+
   function findingEl(f) {
     const d = S.decisions[f.id];
     const el = h("article", { class: `finding s-${f.status}` + (d === "dismiss" ? " dismissed" : ""), "data-id": f.id });
@@ -130,7 +135,7 @@
       h("span", { class: "f-where", text: f.clause }),
       h("span", { class: "sev" }, SEV[f.status] || f.status, small && h("small", { text: small }))));
     el.append(h("p", { class: "f-rule", text: f.rule }));
-    el.append(driftLine(f));
+    el.append(driftLine(f), reviewNote(f) || "");
     if (f.basis !== "setting") el.append(h("p", { class: "f-why", text: f.reason }));
     else el.append(h("p", { class: "f-why", text: `Checked on the setting ${f.parameter}.` }));
     if (isOpen(f)) {
@@ -343,7 +348,7 @@
   function downloadCsv() {
     const a = decided("approve");
     const rows = S.result.findings.filter((f) => isOpen(f) && (a ? S.decisions[f.id] === "approve" : true));
-    const cols = ["severity", "bot", "platform", "clause", "status", "rule", "reason", "parameter", "operator", "required", "current"];
+    const cols = ["severity", "bot", "platform", "clause", "status", "rule", "reason", "parameter", "operator", "required", "current", "review"];
     const cell = (f, c) => c === "severity" ? SEV[f.status] : c === "operator" ? (OPS[f.operator] || f.operator) : Array.isArray(f[c]) ? f[c].join("; ") : f[c];
     const text = [cols.join(",")].concat(rows.map((f) => cols.map((c) => csvCell(cell(f, c))).join(","))).join("\r\n");
     const url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
@@ -456,7 +461,7 @@
     const card = h("article", { class: `finding s-${f.status}` });
     card.append(h("div", { class: "f-head" }, h("h3", { class: "f-bot", text: f.bot }), h("span", { class: "f-where", text: f.clause }),
       h("span", { class: "f-where", text: f.circular_ref || "" }), h("span", { class: "sev", text: SEV[f.status] || f.status })));
-    card.append(h("p", { class: "f-rule", text: f.rule }), driftLine(f));
+    card.append(h("p", { class: "f-rule", text: f.rule }), driftLine(f), reviewNote(f) || "");
     card.append(h("p", { class: "f-why" }, h("b", { text: p.action === "ticket" ? "Proposed: file a ticket. " : "Proposed: dismiss. " }),
       `${p.proposed_by}, ${when(p.proposed_at)}.`, p.reason ? ` Reason: ${p.reason}` : ""));
     if (pending) {

@@ -59,7 +59,9 @@ def score_circular(case: dict, obligations: list) -> dict:
     labelled = case["rules"] + case.get("must_not", [])
     extras = [o.get("summary", "") for o in obligations if not any(matches(s, o) for s in labelled)]
     req = len(found) + len(missed)
-    return {"id": case["id"], "title": case.get("title", ""), "found": found, "missed": missed,
+    # precision only where the labeller listed every rule the circular has ("complete"), or unlabelled rules would count against it
+    matched = sum(any(matches(r, o) for r in case["rules"]) and not any(matches(m, o) for m in case.get("must_not", [])) for o in obligations) if case.get("complete") else None
+    return {"matched": matched,"id": case["id"], "title": case.get("title", ""), "found": found, "missed": missed,
             "optional_hit": optional_hit, "violations": violations, "extras": extras,
             "recall": (len(found) / req) if req else None, "reported": len(obligations)}
 
@@ -94,7 +96,10 @@ def summarise(runs: list) -> dict:
                 rule_hits[(cid, k)][1] += 1
             for k in s["missed"]:
                 rule_hits.setdefault((cid, k), [0, 0])[1] += 1
+    done = [s for r in runs for s in r.values() if s.get("matched") is not None]
+    said = sum(s["reported"] for s in done)
     return {"runs": len(runs), "recall": (total_found / total_req) if total_req else None,
+            "precision": (sum(s["matched"] for s in done) / said) if said else None, "precision_circulars": len({s["id"] for s in done}),
             "violations": sum(len(s["violations"]) for r in runs for s in r.values()),
             "rule_hit_rate": {f"{c} / {k}": h / n for (c, k), (h, n) in sorted(rule_hits.items())}}
 
@@ -111,7 +116,10 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     gold = load_gold(args.gold)
     base = os.path.dirname(args.gold)
-    cases = gold["circulars"]
+    cases = [c for c in gold["circulars"] if c.get("labelled", True)]
+    if not cases:
+        print("No labelled circulars in that file yet, so there is nothing to score.")
+        return 1
     runs, saved = [], []
     if args.predictions:
         with open(args.predictions, encoding="utf-8") as fh:
@@ -137,7 +145,9 @@ def main(argv=None) -> int:
     else:
         mode = "LLM" if regdrift.llm_enabled() and not args.predictions else ("saved output" if args.predictions else "keyword rules only")
         print(f"Extraction vs hand labels ({mode}), {summ['runs']} run(s)")
-        print(f"Required-rule recall: {summ['recall']:.0%}   Must-not violations: {summ['violations']}\n")
+        pct = lambda v: "n/a" if v is None else f"{v:.0%}"
+        print(f"Required-rule recall: {pct(summ['recall'])}   Precision: {pct(summ['precision'])} "
+              f"(on {summ['precision_circulars']} fully labelled circulars)   Must-not violations: {summ['violations']}\n")
         for cid, s in runs[0].items():
             r = "n/a" if s["recall"] is None else f"{s['recall']:.0%}"
             print(f"{cid}: found {len(s['found'])}, missed {len(s['missed'])} (recall {r}), reported {s['reported']}")

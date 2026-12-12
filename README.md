@@ -416,6 +416,24 @@ docker run --rm -e GROQ_API_KEY regdrift python regdrift.py circulars --dry-run 
 
 ---
 
+### 🔍 Review queue: findings a person should check first
+
+A finding is marked **Needs review**, with the reason, when the evidence behind it is weak: no bot setting matches the rule, the setting was matched by a similar name, the rule's number, date, list item or much of its wording is not in the circular, or keyword rules had to be used. These are checks on the text and the settings. They cannot catch a rule that was misread using words and numbers that appear anywhere in the circular, and a circular with no flag is not proof that nothing was missed.
+
+- **Command line and GitHub Actions:** flagged findings are shown as `HELD FOR REVIEW` and no ticket is filed. To release one, run the circular in the web app and approve it there. In a terminal, `REGDRIFT_HOLD_UNSURE=0` files them anyway, with the reasons written in the ticket; the GitHub workflow always holds and shows a warning on the run page.
+- **Web app and team mode:** the flag is shown beside the finding. A person still approves every ticket.
+
+This changes behaviour: Medium findings judged only from a bot's description used to be filed automatically and are now held.
+
+### 📐 Measuring accuracy on unseen circulars
+
+```bash
+python collect_holdout.py                              # download recent RBI notifications and zip them
+python eval_extract.py --gold eval/holdout/gold.json   # score them, once the rules are labelled by hand
+```
+
+`eval_extract.py` reports **recall** (required rules found) and **precision** (reported rules that match a label, counted only on circulars marked `complete`). No precision or recall figure for unseen circulars has been measured yet.
+
 ## 🗂️ Project layout
 
 ```
