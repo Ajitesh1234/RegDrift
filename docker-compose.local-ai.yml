@@ -40,6 +40,26 @@ services:
       - regdrift-data:/app/data
     restart: unless-stopped
 
+  # Daily RBI feed: analyses new notifications that touch your bots and queues the findings for officer approval.
+  feed:
+    build: .
+    depends_on: [ollama]
+    command: ["python", "-m", "webapp.feed", "--loop", "24"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LLM_BASE_URL: http://ollama:11434/v1
+      LLM_MODEL: qwen2.5:7b-instruct
+      REGDRIFT_BOT_DATA: local-only
+      LLM_TIMEOUT: "300"
+      TICKET_LEDGER: /app/data/sent_tickets.json
+      DATABASE_PATH: /app/data/regdrift.db
+      AUDIT_KEY: ${AUDIT_KEY:-}
+    volumes:
+      - regdrift-data:/app/data
+    restart: unless-stopped
+
 volumes:
   ollama-models:
   regdrift-data:

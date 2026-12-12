@@ -56,7 +56,7 @@ real settings, and files a de-duplicated ticket (Jira, GitHub Issues, ServiceNow
 
 <br>
 
-<img src="docs/scorecard.svg" alt="244 tests pass, 44 of 44 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
+<img src="docs/scorecard.svg" alt="255 tests pass, 44 of 44 verdicts correct, 11 of 11 required rules found, zero cost" width="100%">
 
 <sub>Honest reading: the 11/11 comes from five short circulars that the extraction prompt was tuned on, so it is a best case. The 44/44 is the decision layer, which is plain code and can be tested exactly. Details in [Measured results](#-measured-results).</sub>
 
@@ -379,6 +379,24 @@ On a host without a shell (such as Render), set `REGDRIFT_ADMIN_USER` and `REGDR
 administrator is created at start-up if there are no accounts yet. Then remove the password variable and add the other
 people from the **Users** tab. On Render's free plan the disk is wiped on every deploy, so for real use attach a
 persistent disk and point `DATABASE_PATH` at it.
+
+### 🤖 Automation: daily RBI feed and live UiPath settings
+
+**Daily feed.** `python -m webapp.feed --loop 24` (or the `feed` service in `docker-compose.local-ai.yml`, or a cron
+job running `python -m webapp.feed`) reads the RBI's published notifications feed, skips notices that mention none of your
+bots' tags, analyses the rest, saves each as a check, and proposes tickets for the findings from the account
+`system:scheduler`. A compliance officer approves them like any other proposal, so the schedule never files a ticket
+by itself. Findings that already have a ticket in your tracker are not proposed again. On the first run only the newest
+5 notices are analysed (`FEED_BACKFILL`), a failed notice is retried up to 3 times, and `--dry-run` shows what would happen.
+The relevance filter is deliberately simple (a bot's tag has to appear in full in the notice): it saves AI quota and
+errs towards analysing, and the analysis itself still decides whether a bot is affected.
+
+**Live bot settings.** `python uipath_sync.py --map uipath_bots.json` reads Text, Integer and Boolean assets from the
+UiPath Orchestrator folders listed in the map (see `uipath_bots.example.json`), updates each bot's settings in
+`bots.json` and prints every value that changed. `--check` only reports (exit code 3 if anything differs), so it can run
+on a schedule and alert you to drift. Credential assets are never read. Use a read-only "external application" and keep
+its secret in the environment. Verify the scope name for your Orchestrator version (`UIPATH_SCOPE`); this connector has
+been tested against recorded API responses, not a live Orchestrator.
 
 <details>
 <summary><b>Dashboard and Docker</b></summary>

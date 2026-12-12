@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS proposals(
 CREATE UNIQUE INDEX IF NOT EXISTS proposals_one_open ON proposals(job_id, finding_id)
     WHERE state IN ('pending','processing','approved');
 CREATE INDEX IF NOT EXISTS proposals_state ON proposals(state, proposed_at);
+CREATE TABLE IF NOT EXISTS feed_items(
+    item_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', link TEXT NOT NULL DEFAULT '', published TEXT NOT NULL DEFAULT '',
+    seen_at REAL NOT NULL, outcome TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 1, job_id TEXT, detail TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS audit(
     seq INTEGER PRIMARY KEY, ts TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
     target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '{}', kid TEXT NOT NULL DEFAULT '',
@@ -451,6 +454,25 @@ class Store:
             out.append({"id": r["id"], "created_at": iso(r["created_at"]), "created_by": r["created_by"], "status": r["status"],
                         "source": r["source"], "circular_ref": r["circular_ref"], "open_findings": open_})
         return out
+
+    # -- scheduled RBI feed
+    def feed_item(self, item_id):
+        r = self._q("SELECT * FROM feed_items WHERE item_id=?", (item_id,))
+        return dict(r[0]) if r else None
+
+    def feed_count(self):
+        return self._q("SELECT COUNT(*) FROM feed_items")[0][0]
+
+    def feed_mark(self, item, outcome, job_id=None, detail=""):
+        with self._tx() as c:
+            c.execute("""INSERT INTO feed_items(item_id, title, link, published, seen_at, outcome, job_id, detail)
+                         VALUES (?,?,?,?,?,?,?,?)
+                         ON CONFLICT(item_id) DO UPDATE SET outcome=excluded.outcome, job_id=excluded.job_id, detail=excluded.detail,
+                         seen_at=excluded.seen_at, attempts=feed_items.attempts+1""",
+                      (item["id"], item["title"][:300], item["link"][:500], item["published"], now(), outcome, job_id, str(detail)[:500]))
+
+    def recent_feed(self, limit=50):
+        return [dict(r) for r in self._q("SELECT * FROM feed_items ORDER BY seen_at DESC LIMIT ?", (max(1, min(int(limit), 500)),))]
 
     # -- maker-checker proposals
     @staticmethod

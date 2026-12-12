@@ -187,31 +187,36 @@ def _save(fn):
         raise
 
 
+def analyze_into(job, text, name):
+    """Run the pipeline and fill job["findings"] / job["result"]. Used by the web app and by the scheduled feed."""
+    state = {"circular_text": text, "source": name, "dry_run": True,
+             "on_progress": lambda done, of: job.update(progress={"done": done, "of": of})}
+    for stage, fn in STAGES:
+        job["stage"], job["progress"] = stage, None
+        state = {**state, **fn(state)}
+    bots = {b["id"]: b for b in regdrift.load_bots()}
+    rows = []
+    for f in state["findings"]:
+        rows.append({**f, "_bot_params": bots[f["bot_id"]]["parameters"], "ref": state.get("circular_ref", "")})
+    order = {"violating": 0, "at_risk": 1, "optional_gap": 2, "compliant": 3}
+    rows.sort(key=lambda r: (order.get(r["status"], 9), r["bot"], r["clause"]))
+    report = regdrift.build_report(state, name)
+    job["findings"] = rows
+    job["result"] = {
+        "source": name, "circular_ref": state.get("circular_ref", ""), "chars": len(state["circular_text"]),
+        "sha256": report["circular_sha256"], "extractor": state.get("extractor", ""),
+        "model": report["llm_model"], "run_at": report["run_at_utc"],
+        "obligations": state.get("obligations", []),
+        "context": state.get("context") or {}, "coverage": state.get("coverage") or {}, "unchecked": state.get("unchecked", 0),
+        "skipped_not_applicable": len(state.get("skipped", [])),
+        "findings": [_public_finding(i, r) for i, r in enumerate(rows)],
+    }
+    job["status"] = "done"
+
+
 def _run_job(job, text, name):
     try:
-        state = {"circular_text": text, "source": name, "dry_run": True,
-                 "on_progress": lambda done, of: job.update(progress={"done": done, "of": of})}
-        for stage, fn in STAGES:
-            job["stage"], job["progress"] = stage, None
-            state = {**state, **fn(state)}
-        bots = {b["id"]: b for b in regdrift.load_bots()}
-        rows = []
-        for f in state["findings"]:
-            rows.append({**f, "_bot_params": bots[f["bot_id"]]["parameters"], "ref": state.get("circular_ref", "")})
-        order = {"violating": 0, "at_risk": 1, "optional_gap": 2, "compliant": 3}
-        rows.sort(key=lambda r: (order.get(r["status"], 9), r["bot"], r["clause"]))
-        report = regdrift.build_report(state, name)
-        job["findings"] = rows
-        job["result"] = {
-            "source": name, "circular_ref": state.get("circular_ref", ""), "chars": len(state["circular_text"]),
-            "sha256": report["circular_sha256"], "extractor": state.get("extractor", ""),
-            "model": report["llm_model"], "run_at": report["run_at_utc"],
-            "obligations": state.get("obligations", []),
-            "context": state.get("context") or {}, "coverage": state.get("coverage") or {}, "unchecked": state.get("unchecked", 0),
-            "skipped_not_applicable": len(state.get("skipped", [])),
-            "findings": [_public_finding(i, r) for i, r in enumerate(rows)],
-        }
-        job["status"] = "done"
+        analyze_into(job, text, name)
     except Exception as e:  # shown to the user, so keep it readable
         job["status"], job["error"] = "error", str(e)[:300]
     finally:

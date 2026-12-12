@@ -1,0 +1,4 @@
+{
+  "KYC-Refresh-Bot": {"folder": "Shared/KYC", "prefix": "KYC_"},
+  "STR-Filer-Bot": {"folder": "Shared/AML", "description": "Prepares and submits suspicious transaction reports to the FIU portal."}
+}
